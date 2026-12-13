@@ -1,0 +1,912 @@
+/* =====================================================================
+ * IoT Escape Box · Facilitator Dashboard · script.js
+ * Group 6 · follows Documentation/communication_protocol.md v1.1
+ * Vanilla JavaScript, no libraries, works offline.
+ *
+ * SECTIONS
+ *   1. CONFIG ............. timings, the fixed maze, simulation switch
+ *   2. Maze ............... reads the ASCII maze, legal moves, shortest path
+ *   3. SimulatedConsole ... a fake ESP32 console that speaks protocol v1.1  [SIMULATION ONLY]
+ *   4. ConsoleLink ........ transport: the ONLY code that knows how messages travel
+ *   5. Dashboard .......... the UI: renders `state` / `event` / `ack`, sends `command`
+ *   6. SimPanel ........... buttons that stand in for the hardware          [SIMULATION ONLY]
+ *   7. Decor .............. star field
+ *   8. Boot
+ *
+ * The Dashboard never touches the simulator. It only receives parsed protocol
+ * messages from ConsoleLink and gives it commands. Moving to the real ESP32
+ * means changing ConsoleLink (section 4) and setting CONFIG.SIMULATION = false.
+ *
+ * PROTOCOL GAPS (protocol not changed; to agree with the team):
+ *   G1. The maze layout is not sent. The website keeps its own copy
+ *       (CONFIG.MAZE), which must match the console's fixed maze exactly.
+ *   G2. There is no movement history. The website builds it from successive
+ *       robotX/robotY values, so it is lost on a page reload, and moves made
+ *       while the link was down are missed. The website detects this (`moves`
+ *       grew by more than 1, or the step is not legal in the maze), starts a
+ *       new trail segment instead of drawing through walls, and marks the
+ *       history as incomplete.
+ *   G3. There is no `pauses` field in `state`. The website counts
+ *       RUNNING → PAUSED changes itself (Firebase gets `pauses` from the console).
+ *   G4. Active time is not sent. The website shows timeLimit − timeLeft,
+ *       which equals active play because the timer is frozen while paused.
+ *   G5. After RESET, `state` keeps sessionId/result/resultSaved of the last
+ *       game but not its moves, wall hits or time. The website keeps a
+ *       snapshot taken at ENDED; after a page reload those details show "—".
+ * ===================================================================== */
+'use strict';
+
+/* ---------- 1. CONFIG ---------- */
+const CONFIG = {
+  SIMULATION: true,          // false = talk to the real console (section 4)
+  WS_PATH: '/ws',            // protocol §1: ws://<console-ip>/ws
+  RECONNECT_MS: 3000,        // protocol §6: retry every 3 s
+  TIME_LIMIT: 300,           // shown before the first `state`; the console's timeLimit wins
+  START: { x: 0, y: 0 },     // protocol §4: robot starts at (0,0)
+
+  /* The fixed 5×5 maze. Edit it like a drawing:
+   *   "+---+" is a wall on the top or bottom of a cell, "|" is a wall on its side,
+   *   spaces are open passages. Keep 2*size+1 lines of 4*size+1 characters.
+   *   Must match the console's maze (gap G1). The reactor is the bottom-right cell. */
+  MAZE: [
+    '+---+---+---+---+---+',
+    '|       |           |',
+    '+   +---+   +---+   +',
+    '|           |       |',
+    '+   +---+---+   +---+',
+    '|   |       |       |',
+    '+   +   +   +---+   +',
+    '|   |   |   |   |   |',
+    '+   +   +   +   +   +',
+    '|       |       |   |',
+    '+---+---+---+---+---+'
+  ],
+
+  SIM: {                      // used only by the simulator
+    STATE_RUNNING_MS: 500,    // protocol §6(c)
+    STATE_IDLE_MS: 2000,      // protocol §6(d)
+    UPLOAD_RETRY_MS: 5000,    // protocol §8
+    UPLOAD_DELAY_MS: 1200,    // pretend Firebase round trip
+    LATENCY_MS: 15,
+    TILT_HOLD_MS: 350,
+    AUTOPILOT_MS: 700,
+    CARDS: { '04A1B2C3': 'Dana', '04D5E6F7': 'Noam' }   // the console's fixed card list
+  }
+};
+
+const DIRS = { UP: [0, -1], DOWN: [0, 1], LEFT: [-1, 0], RIGHT: [1, 0] };
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const mmss = (s) => {
+  s = Math.max(0, Math.round(s || 0));
+  return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+};
+
+/* ---------- 2. Maze ---------- */
+const Maze = {
+  /** Parse CONFIG.MAZE into { size, cells[y][x] = { UP, DOWN, LEFT, RIGHT } } (true = wall). */
+  parse(lines) {
+    const size = (lines.length - 1) / 2;
+    if (!Number.isInteger(size) || size < 2 || lines.some((l) => l.length !== 4 * size + 1)) {
+      throw new Error('CONFIG.MAZE: use 2*size+1 lines of 4*size+1 characters');
+    }
+    const cells = [];
+    for (let y = 0; y < size; y++) {
+      const row = [];
+      const mid = lines[2 * y + 1];
+      for (let x = 0; x < size; x++) {
+        row.push({
+          UP: lines[2 * y].substr(4 * x + 1, 3) === '---',
+          DOWN: lines[2 * y + 2].substr(4 * x + 1, 3) === '---',
+          LEFT: mid[4 * x] === '|',
+          RIGHT: mid[4 * x + 4] === '|'
+        });
+      }
+      cells.push(row);
+    }
+    return { size, cells };
+  },
+
+  /** True when the robot can move from (x,y) in `dir` (no wall, stays inside). */
+  canMove(maze, x, y, dir) {
+    const [dx, dy] = DIRS[dir];
+    const nx = x + dx, ny = y + dy;
+    return nx >= 0 && ny >= 0 && nx < maze.size && ny < maze.size && !maze.cells[y][x][dir];
+  },
+
+  /** Breadth-first search: list of directions from `from` to `to`, or null. */
+  shortestPath(maze, from, to) {
+    const key = (p) => p.x + ',' + p.y;
+    const prev = new Map([[key(from), null]]);
+    const queue = [from];
+    while (queue.length) {
+      const p = queue.shift();
+      if (p.x === to.x && p.y === to.y) {
+        const path = [];
+        for (let k = key(p); prev.get(k); k = key(prev.get(k).from)) path.unshift(prev.get(k).dir);
+        return path;
+      }
+      for (const dir of Object.keys(DIRS)) {
+        if (!Maze.canMove(maze, p.x, p.y, dir)) continue;
+        const n = { x: p.x + DIRS[dir][0], y: p.y + DIRS[dir][1] };
+        if (!prev.has(key(n))) { prev.set(key(n), { from: p, dir }); queue.push(n); }
+      }
+    }
+    return null;
+  }
+};
+
+/* ---------- 3. SimulatedConsole [SIMULATION ONLY] ----------
+ * Behaves like the ESP32 firmware described in protocol v1.1: state machine,
+ * timer, RFID, ESP-NOW hand module, Firebase upload queue. It talks only in
+ * JSON text, exactly like a WebSocket, so the dashboard cannot tell the difference. */
+function createSimulatedConsole(maze) {
+  const S = CONFIG.SIM;
+  const T = CONFIG.TIME_LIMIT;
+  const goal = { x: maze.size - 1, y: maze.size - 1 };
+  const st = {
+    state: 'IDLE', playerId: null, playerName: null, sessionId: null,
+    timeLeft: T, timeLimit: T, mazeSize: maze.size,
+    robotX: CONFIG.START.x, robotY: CONFIG.START.y, goalX: goal.x, goalY: goal.y,
+    moves: 0, wallHits: 0, tilt: 'NONE',
+    handConnected: true, firebaseConnected: true, result: null, resultSaved: null
+  };
+  const clients = new Set();
+  /* Results waiting for Firebase, oldest first (protocol §8). The simulation lets
+   * this grow without limit so no unsaved result is ever lost. ESP32 firmware TODO:
+   * keep the queue in persistent storage (NVS) so it survives a restart, and agree
+   * on a bounded overflow policy (for example: stop accepting new games and warn
+   * the facilitator when the queue is full, rather than deleting old results). */
+  const uploadQueue = [];
+  const firebase = {};          // pretend /sessions/<sessionId>
+  let lastEnded = null;         // { sessionId, result, resultSaved } shown in IDLE after RESET
+  let pauses = 0, activeSec = 0;
+  let consoleOnline = true, uploading = false;
+  let tiltTimer = null, autoTimer = null, periodicTimer = null;
+  let autopilotListener = null;  // SimPanel callback, keeps the button in sync
+
+  /* Autopilot stops at START, ENDED and RESET, so a game never moves on its own. */
+  function stopAutopilot() {
+    if (!autoTimer) return;
+    clearInterval(autoTimer); autoTimer = null;
+    if (autopilotListener) autopilotListener(false);
+  }
+
+  /* Session counter kept like NVS: survives a page reload (protocol §8). */
+  function nextSessionId() {
+    let n = 123;
+    try { n = parseInt(localStorage.getItem('escapebox.sim.counter'), 10) || 123; } catch (e) { /* storage blocked */ }
+    n += 1;
+    try { localStorage.setItem('escapebox.sim.counter', String(n)); } catch (e) { /* ignore */ }
+    return 'S-' + String(n).padStart(6, '0');
+  }
+
+  function emit(obj) {
+    const text = JSON.stringify(obj);
+    clients.forEach((c) => setTimeout(() => clients.has(c) && c.onText(text), S.LATENCY_MS));
+  }
+  const sendState = () => emit(Object.assign({ type: 'state' }, st));
+  const sendEvent = (event, extra) => emit(Object.assign({ type: 'event', event }, extra));
+  const sendAck = (id, cmd, ok, reason) => emit(ok ? { type: 'ack', id, cmd, ok: true } : { type: 'ack', id, cmd, ok: false, reason });
+
+  /* Periodic `state`: 500 ms while RUNNING, 2 s otherwise (protocol §6). */
+  function schedulePeriodic() {
+    clearTimeout(periodicTimer);
+    periodicTimer = setTimeout(() => { if (clients.size) sendState(); schedulePeriodic(); },
+      st.state === 'RUNNING' ? S.STATE_RUNNING_MS : S.STATE_IDLE_MS);
+  }
+
+  /* One-second game clock. */
+  setInterval(() => {
+    if (st.state !== 'RUNNING') return;
+    st.timeLeft = Math.max(0, st.timeLeft - 1);
+    activeSec += 1;
+    if (st.timeLeft === 0) endGame('TIMEOUT');
+  }, 1000);
+
+  /* Website → console commands (protocol §2). Return a reason string to refuse. */
+  const COMMANDS = {
+    START() {
+      if (st.state !== 'IDLE') return 'INVALID_STATE';
+      if (!st.playerId) return 'NO_PLAYER';
+      stopAutopilot();
+      Object.assign(st, {
+        state: 'RUNNING', sessionId: nextSessionId(), timeLeft: st.timeLimit,
+        robotX: CONFIG.START.x, robotY: CONFIG.START.y, moves: 0, wallHits: 0,
+        tilt: 'NONE', result: null, resultSaved: null
+      });
+      pauses = 0; activeSec = 0;
+    },
+    PAUSE() {
+      if (st.state !== 'RUNNING') return 'INVALID_STATE';
+      st.state = 'PAUSED'; st.tilt = 'NONE'; pauses += 1;
+    },
+    RESUME() {
+      if (st.state !== 'PAUSED') return 'INVALID_STATE';
+      st.state = 'WAIT_READY';          // play continues only after CONFIRM
+    },
+    RESET() {                            // allowed in any state; upload queue untouched
+      stopAutopilot();
+      Object.assign(st, {
+        state: 'IDLE', playerId: null, playerName: null, timeLeft: st.timeLimit,
+        robotX: CONFIG.START.x, robotY: CONFIG.START.y, moves: 0, wallHits: 0, tilt: 'NONE',
+        sessionId: lastEnded ? lastEnded.sessionId : null,
+        result: lastEnded ? lastEnded.result : null,
+        resultSaved: lastEnded ? lastEnded.resultSaved : null
+      });
+    }
+  };
+
+  function handleText(text) {
+    let msg;
+    try { msg = JSON.parse(text); } catch (e) { return sendAck(-1, '', false, 'BAD_JSON'); }
+    const id = msg && Number.isInteger(msg.id) ? msg.id : -1;
+    const cmd = msg && typeof msg.cmd === 'string' ? msg.cmd : '';
+    if (!msg || msg.type !== 'command' || !COMMANDS[cmd]) return sendAck(id, cmd, false, 'UNKNOWN_COMMAND');
+    const reason = COMMANDS[cmd]();
+    sendAck(id, cmd, !reason, reason);   // ack first, then state (protocol §2)
+    if (!reason) { sendState(); schedulePeriodic(); }
+  }
+
+  function endGame(result) {
+    stopAutopilot();
+    st.state = 'ENDED'; st.result = result; st.tilt = 'NONE'; st.resultSaved = false;
+    sendEvent(result === 'SUCCESS' ? 'GOAL_REACHED' : 'TIME_UP');
+    // Never drop an unsaved result: in the simulation the queue simply grows.
+    // The real firmware must keep the queue in persistent storage (NVS) and
+    // define a bounded overflow policy (see the note at uploadQueue above).
+    uploadQueue.push({                   // Firebase record, protocol §8
+      sessionId: st.sessionId, playerId: st.playerId, playerName: st.playerName,
+      puzzle: 'maze', mode: 'movement', level: 1, mazeSize: st.mazeSize, result,
+      durationSec: activeSec, moves: st.moves, wallHits: st.wallHits, pauses, endedAt: Date.now()
+    });
+    lastEnded = { sessionId: st.sessionId, result, resultSaved: false };
+    sendState(); schedulePeriodic(); processQueue();
+  }
+
+  /* Upload the oldest result; it leaves the queue only after "Firebase" confirms. */
+  function processQueue() {
+    if (uploading || !uploadQueue.length || !st.firebaseConnected) return;
+    uploading = true;
+    setTimeout(() => {
+      uploading = false;
+      if (!st.firebaseConnected) return;               // failed: the retry loop tries again
+      const rec = uploadQueue.shift();
+      firebase[rec.sessionId] = rec;                   // same key replaces, never duplicates
+      if (lastEnded && lastEnded.sessionId === rec.sessionId) lastEnded.resultSaved = true;
+      if (st.sessionId === rec.sessionId) st.resultSaved = true;
+      sendEvent('RESULT_SAVED', { sessionId: rec.sessionId });
+      sendState();
+      processQueue();
+    }, S.UPLOAD_DELAY_MS);
+  }
+  setInterval(processQueue, S.UPLOAD_RETRY_MS);
+
+  /* Inputs from the console's own hardware (RFID, ESP-NOW). Driven by SimPanel. */
+  const hardware = {
+    scanCard(uid) {
+      if (st.state !== 'IDLE') return 'ignored';       // cards are read only in IDLE
+      const name = S.CARDS[uid];
+      if (!name) { sendEvent('CARD_UNKNOWN', { cardId: uid }); return 'unknown'; }
+      st.playerId = uid; st.playerName = name;
+      sendEvent('PLAYER_IDENTIFIED'); sendState();
+      return 'ok';
+    },
+    tilt(dir) {
+      if (!st.handConnected || !DIRS[dir]) return;
+      st.tilt = dir;
+      clearTimeout(tiltTimer);
+      tiltTimer = setTimeout(() => { st.tilt = 'NONE'; }, S.TILT_HOLD_MS);
+      if (st.state !== 'RUNNING') return;              // tilt moves the robot only while RUNNING
+      if (!Maze.canMove(maze, st.robotX, st.robotY, dir)) {
+        st.wallHits += 1; sendEvent('WALL_HIT'); sendState(); return;
+      }
+      st.robotX += DIRS[dir][0]; st.robotY += DIRS[dir][1]; st.moves += 1;
+      if (st.robotX === goal.x && st.robotY === goal.y) endGame('SUCCESS');
+      else sendState();
+    },
+    pressButton() {                                    // CONFIRM over ESP-NOW
+      if (!st.handConnected || st.state !== 'WAIT_READY') return false;
+      st.state = 'RUNNING'; sendEvent('PLAYER_READY'); sendState(); schedulePeriodic();
+      return true;
+    },
+    setHandConnected(on) {
+      if (st.handConnected === on) return;
+      st.handConnected = on; if (!on) st.tilt = 'NONE';
+      sendEvent(on ? 'HAND_CONNECTED' : 'HAND_DISCONNECTED'); sendState();
+    },
+    setInternet(on) {
+      if (st.firebaseConnected === on) return;
+      st.firebaseConnected = on; sendState(); processQueue();
+    },
+    setConsoleOnline(on) {
+      consoleOnline = on;
+      if (!on) { const list = [...clients]; clients.clear(); list.forEach((c) => setTimeout(c.onClose, 0)); }
+    },
+    jumpToLast10() {
+      if (!['RUNNING', 'PAUSED', 'WAIT_READY'].includes(st.state)) return false;
+      st.timeLeft = Math.min(st.timeLeft, 10); activeSec = st.timeLimit - st.timeLeft; sendState();
+      return true;
+    },
+    /** Returns true when autopilot is now on. Only allowed during a game. */
+    setAutopilot(on) {
+      stopAutopilot();
+      if (!on || !['RUNNING', 'PAUSED', 'WAIT_READY'].includes(st.state)) return false;
+      autoTimer = setInterval(() => {
+        if (st.state !== 'RUNNING') return;
+        const path = Maze.shortestPath(maze, { x: st.robotX, y: st.robotY }, goal);
+        if (path && path.length) hardware.tilt(path[0]);
+      }, S.AUTOPILOT_MS);
+      return true;
+    },
+    onAutopilotChange(fn) { autopilotListener = fn; },
+    info: () => ({ state: st.state, queued: uploadQueue.length, saved: Object.keys(firebase).length })
+  };
+
+  /* Open a pretend WebSocket. handlers = { onOpen, onText, onClose }. */
+  function connect(handlers) {
+    if (!consoleOnline) { setTimeout(handlers.onClose, 400); return null; }
+    const client = { onText: handlers.onText, onClose: handlers.onClose };
+    setTimeout(() => {
+      if (!consoleOnline) return;
+      clients.add(client); handlers.onOpen();
+      setTimeout(sendState, S.LATENCY_MS);             // protocol §6(a): snapshot on connect
+      schedulePeriodic();
+    }, 150);
+    return {
+      send(text) { if (clients.has(client)) setTimeout(() => handleText(text), S.LATENCY_MS); },
+      close() { clients.delete(client); }
+    };
+  }
+
+  return { connect, hardware };
+}
+
+/* ---------- 4. ConsoleLink ----------
+ * The only place that knows HOW messages travel. The dashboard gets parsed
+ * objects through handlers.onMessage and sends objects with link.send().
+ *
+ * Real ESP32 (later, with CONFIG.SIMULATION = false), the same three steps:
+ *   const ws = new WebSocket('ws://' + location.hostname + CONFIG.WS_PATH);
+ *   ws.onopen = opened;  ws.onmessage = (e) => receive(e.data);  ws.onclose = closed;
+ *   conn = { send: (t) => ws.send(t), close: () => ws.close() };
+ * Nothing else in this file has to change. */
+function createConsoleLink(handlers, sim) {
+  let conn = null, open = false, attempt = 0;
+
+  function connect() {
+    const my = ++attempt;
+    const opened = () => { if (my !== attempt) return; open = true; handlers.onOpen(); };
+    const closed = () => {
+      if (my !== attempt) return;
+      attempt += 1; open = false; conn = null;
+      handlers.onClose();
+      setTimeout(connect, CONFIG.RECONNECT_MS);        // protocol §6: retry every 3 s
+    };
+    if (CONFIG.SIMULATION) {
+      conn = sim.connect({ onOpen: opened, onText: (t) => { if (my === attempt && open) receive(t); }, onClose: closed });
+    } else {
+      // Real WebSocket goes here (see comment above). Not part of the POC simulation.
+      console.warn('ConsoleLink: real WebSocket not implemented yet.');
+    }
+  }
+
+  function receive(text) {
+    let msg;
+    try { msg = JSON.parse(text); } catch (e) { console.warn('Ignored non-JSON message:', text); return; }
+    if (msg && typeof msg.type === 'string') handlers.onMessage(msg);
+  }
+
+  connect();
+  return {
+    send(obj) { if (!open || !conn) return false; conn.send(JSON.stringify(obj)); return true; },
+    isOpen: () => open
+  };
+}
+
+/* ---------- 5. Dashboard (UI) ---------- */
+function createDashboard(maze) {
+  const $ = (id) => document.getElementById(id);
+  const ui = {};
+  [
+    'sessionId', 'playerBox', 'playerAvatar', 'playerName', 'playerCard', 'playerStatus', 'playerStatusText',
+    'connConsole', 'connConsoleVal', 'connHand', 'connHandVal', 'connFirebase', 'connFirebaseVal',
+    'statePill', 'banner', 'bannerTitle', 'bannerText', 'lastEvent',
+    'board', 'boardInner', 'floor', 'walls', 'wallsGlow', 'trail', 'trailDots', 'robot', 'robotFace', 'reactor',
+    'mazeCoords', 'tiltText', 'historyList', 'historyNote',
+    'timer', 'timerDigits', 'timerNote', 'timerBar', 'timerFill',
+    'statMoves', 'statHits', 'statTime', 'statPauses',
+    'btnStart', 'btnPause', 'btnResume', 'btnReset', 'ctrlHint',
+    'resultBox', 'resultTitle', 'resultGrid', 'resSession', 'resPlayer', 'resTime', 'resMoves', 'resHits', 'saveStatus', 'saveText',
+    'resetDialog', 'resetText', 'endDialog', 'endCard', 'endTitle', 'endText', 'endTime', 'endMoves', 'endHits', 'toast'
+  ].forEach((id) => { ui[id] = $(id); });
+  const dpadCells = document.querySelectorAll('#dpad [data-dir]');
+  const CELL = 500 / maze.size;                        // board drawing units per cell
+
+  let link = null;
+  let st = null;                // last `state` from the console
+  let connected = false;
+  let awaitingState = true;     // protocol §6: buttons stay off until the first `state`
+  let nextId = 1;
+  let history = [];             // robot positions of the current game, { x, y, jump } (gap G2)
+  let historyGaps = false;      // true when some moves were missed (e.g. while disconnected)
+  let lastMoves = 0;            // `moves` in the previous state, to detect missed moves
+  let pausesSeen = 0;           // gap G3
+  let snapshot = null;          // last finished game (gap G5)
+  let facingLeft = false;
+  let toastTimer = null;
+
+  const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+  /** True when (x,y) is one step from `from` with no wall in between. */
+  const isLegalStep = (from, x, y) => Object.keys(DIRS).some((d) =>
+    from.x + DIRS[d][0] === x && from.y + DIRS[d][1] === y && Maze.canMove(maze, from.x, from.y, d));
+  const nameOf = () => (st && st.playerName) || 'the player';
+
+  /* --- Board drawing (from CONFIG.MAZE, done once) --- */
+  function buildBoard() {
+    let floor = '';
+    for (let y = 0; y < maze.size; y++) {
+      for (let x = 0; x < maze.size; x++) {
+        floor += `<rect class="cell" x="${x * CELL + 5}" y="${y * CELL + 5}" width="${CELL - 10}" height="${CELL - 10}" rx="10"/>`;
+      }
+    }
+    const sx = CONFIG.START.x * CELL, sy = CONFIG.START.y * CELL;
+    floor += `<rect class="start-pad" x="${sx + 10}" y="${sy + 10}" width="${CELL - 20}" height="${CELL - 20}" rx="12"/>`;
+    floor += `<text class="start-label" x="${sx + CELL / 2}" y="${sy + 27}" text-anchor="middle">START</text>`;
+    ui.floor.innerHTML = floor;
+
+    let d = 'M0 0H500V500H0Z';                          // outer wall
+    maze.cells.forEach((row, y) => row.forEach((c, x) => {
+      if (y > 0 && c.UP) d += `M${x * CELL} ${y * CELL}h${CELL}`;
+      if (x > 0 && c.LEFT) d += `M${x * CELL} ${y * CELL}v${CELL}`;
+    }));
+    ui.walls.setAttribute('d', d);
+    ui.wallsGlow.setAttribute('d', d);
+    const size = 100 / maze.size + '%';
+    [ui.robot, ui.reactor].forEach((t) => { t.style.width = size; t.style.height = size; });
+  }
+
+  /* --- Messages from ConsoleLink --- */
+  function onOpen() { connected = true; awaitingState = true; render(); }
+  function onClose() { connected = false; awaitingState = true; render(); }
+
+  function onMessage(msg) {
+    if (msg.type === 'state') onState(msg);
+    else if (msg.type === 'event') onEvent(msg);
+    else if (msg.type === 'ack') onAck(msg);
+  }
+
+  function onState(next) {
+    const prev = st;
+    st = next; awaitingState = false;
+
+    // Movement history (gap G2) and pause count (gap G3)
+    const newGame = next.state !== 'IDLE' && next.sessionId && (!prev || prev.sessionId !== next.sessionId);
+    if (next.state === 'IDLE') {
+      history = []; historyGaps = false; lastMoves = 0; pausesSeen = 0; facingLeft = false;
+    } else if (newGame) {
+      history = [{ x: next.robotX, y: next.robotY, jump: next.moves > 0 }];
+      historyGaps = next.moves > 0;      // joined mid-game: the earlier moves are unknown
+      lastMoves = next.moves; pausesSeen = 0; facingLeft = false;
+    } else {
+      // A line is drawn only for exactly one legal step. Anything else (several
+      // moves between two updates, e.g. after a reconnect) starts a new segment.
+      const last = history[history.length - 1];
+      const moved = next.moves - lastMoves;
+      const changed = !last || last.x !== next.robotX || last.y !== next.robotY;
+      if (changed || moved > 0) {
+        const oneStep = !!last && moved === 1 && isLegalStep(last, next.robotX, next.robotY);
+        if (!oneStep) historyGaps = true;
+        if (last && next.robotX !== last.x) facingLeft = next.robotX < last.x;
+        history.push({ x: next.robotX, y: next.robotY, jump: !oneStep });
+      }
+      lastMoves = next.moves;
+    }
+    if (prev && prev.state === 'RUNNING' && next.state === 'PAUSED') pausesSeen += 1;
+
+    // Result snapshot (gap G5)
+    if (next.state === 'ENDED' && (!snapshot || snapshot.sessionId !== next.sessionId)) {
+      snapshot = {
+        sessionId: next.sessionId, result: next.result, player: next.playerName,
+        time: next.timeLimit - next.timeLeft, moves: next.moves, wallHits: next.wallHits, saved: next.resultSaved
+      };
+      if (prev && prev.state !== 'ENDED') showEnd(snapshot);
+    } else if (!snapshot && next.result) {
+      snapshot = { sessionId: next.sessionId, result: next.result, saved: next.resultSaved };   // e.g. after a reload
+    }
+    if (snapshot && next.sessionId === snapshot.sessionId && next.resultSaved !== null) snapshot.saved = next.resultSaved;
+
+    render();
+  }
+
+  const EVENT_TEXT = {
+    PLAYER_IDENTIFIED: () => 'Player card recognised',
+    CARD_UNKNOWN: (e) => `Unknown card ${e.cardId || ''} – not in the player list`,
+    WALL_HIT: () => 'The robot bumped into a wall',
+    PLAYER_READY: () => `${nameOf()} pressed the button – game running again`,
+    GOAL_REACHED: () => 'The robot reached the reactor!',
+    TIME_UP: () => 'Time is up',
+    HAND_DISCONNECTED: () => 'Hand module disconnected',
+    HAND_CONNECTED: () => 'Hand module connected again',
+    RESULT_SAVED: (e) => `Result ${e.sessionId || ''} saved to Firebase`
+  };
+
+  function onEvent(ev) {
+    const make = EVENT_TEXT[ev.event];
+    const text = make ? make(ev) : `Event: ${ev.event}`;
+    const b = document.createElement('b');
+    b.textContent = text;
+    ui.lastEvent.replaceChildren('Last event: ', b, ' · ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+
+    if (ev.event === 'WALL_HIT') pulse(ui.robot, 'bump', 450), pulse(ui.board, 'hit', 450);
+    if (ev.event === 'PLAYER_IDENTIFIED') pulse(ui.playerBox, 'flash', 1000);
+    if (ev.event === 'CARD_UNKNOWN' || ev.event === 'HAND_DISCONNECTED') toast(text, 'warn');
+    if (ev.event === 'PLAYER_READY' || ev.event === 'HAND_CONNECTED' || ev.event === 'RESULT_SAVED') toast(text);
+    if (ev.event === 'RESULT_SAVED' && snapshot && snapshot.sessionId === ev.sessionId) { snapshot.saved = true; render(); }
+  }
+
+  const ACK_TEXT = {
+    NO_PLAYER: 'Scan a player card before starting.',
+    INVALID_STATE: 'That action is not available right now.',
+    UNKNOWN_COMMAND: 'The console did not recognise the command.',
+    BAD_JSON: 'The console could not read the message.'
+  };
+  function onAck(a) { if (!a.ok) toast(ACK_TEXT[a.reason] || 'The console refused the command.', 'warn'); }
+
+  function sendCommand(cmd) {
+    if (!link || !link.send({ type: 'command', cmd, id: nextId++ })) toast('Not connected to the console.', 'warn');
+  }
+
+  /* --- Small helpers --- */
+  function pulse(node, cls, ms) {
+    node.classList.remove(cls); void node.offsetWidth; node.classList.add(cls);
+    setTimeout(() => node.classList.remove(cls), ms);
+  }
+  function toast(text, tone) {
+    clearTimeout(toastTimer);
+    ui.toast.dataset.tone = tone || 'info';
+    ui.toast.textContent = text;
+    ui.toast.classList.add('show');
+    toastTimer = setTimeout(() => { ui.toast.classList.remove('show'); setTimeout(() => { if (!ui.toast.classList.contains('show')) ui.toast.textContent = ''; }, 300); }, 4000);
+  }
+
+  /* --- Rendering: everything on screen is derived from `st` --- */
+  function render() {
+    document.body.classList.toggle('offline', !connected);
+    setText(ui.sessionId, (st && st.sessionId) || '—');
+    renderConnections(); renderPlayer(); renderStatus(); renderMaze();
+    renderTimer(); renderStats(); renderControls(); renderResult();
+  }
+
+  function setConn(row, val, status, text) { row.dataset.status = status; setText(val, text); }
+  function renderConnections() {
+    setConn(ui.connConsole, ui.connConsoleVal, connected ? 'ok' : 'off', connected ? 'Connected' : 'Reconnecting…');
+    if (!connected || !st) {
+      setConn(ui.connHand, ui.connHandVal, 'unknown', 'Unknown');
+      setConn(ui.connFirebase, ui.connFirebaseVal, 'unknown', 'Unknown');
+      return;
+    }
+    setConn(ui.connHand, ui.connHandVal, st.handConnected ? 'ok' : 'off', st.handConnected ? 'Linked' : 'Disconnected');
+    setConn(ui.connFirebase, ui.connFirebaseVal, st.firebaseConnected ? 'ok' : 'warn', st.firebaseConnected ? 'Online' : 'Offline');
+  }
+
+  function renderPlayer() {
+    const has = !!(st && st.playerId);
+    ui.playerBox.toggleAttribute('data-empty', !has);
+    setText(ui.playerAvatar, has ? st.playerName.charAt(0).toUpperCase() : '?');
+    setText(ui.playerName, has ? st.playerName : 'No player yet');
+    setText(ui.playerCard, has ? `Card ${st.playerId}` : 'Waiting for an RFID card');
+    ui.playerStatus.dataset.tone = has ? 'ok' : 'wait';
+    setText(ui.playerStatusText, has ? 'Identified with RFID card'
+      : (!st || st.state === 'IDLE') ? 'Ask the player to hold their card near the console'
+        : 'Cards are read only while the game is idle');
+  }
+
+  function statusInfo() {
+    if (!connected) return { pill: 'OFFLINE', label: 'Offline', tone: 'alert', title: 'Console disconnected', text: 'Trying to reconnect every 3 seconds. The game keeps running on the console.' };
+    if (!st) return { pill: 'OFFLINE', label: 'Connecting', tone: 'idle', title: 'Connecting to the console…', text: 'Waiting for the first status update.' };
+    const n = nameOf();
+    const handOff = !st.handConnected;
+    switch (st.state) {
+      case 'IDLE':
+        return st.playerId
+          ? { pill: 'IDLE', label: 'Idle', tone: 'idle', title: 'Ready for launch', text: `${n} is signed in. Press Start to begin the mission.` }
+          : { pill: 'IDLE', label: 'Idle', tone: 'idle', title: 'Waiting for a player', text: 'Ask the player to hold their RFID card near the console.' };
+      case 'RUNNING':
+        return handOff
+          ? { pill: 'RUNNING', label: 'Running', tone: 'warn', title: 'Hand module disconnected', text: 'The robot cannot move until the hand module is linked again. You can pause the game.' }
+          : { pill: 'RUNNING', label: 'Running', tone: 'idle', title: 'Mission in progress', text: `${n} is guiding the repair robot to the energy reactor.` };
+      case 'PAUSED':
+        return { pill: 'PAUSED', label: 'Paused', tone: 'warn', title: 'Game paused', text: `The timer and the maze are frozen. Press Resume when ${n} is ready.` };
+      case 'WAIT_READY':
+        return handOff
+          ? { pill: 'WAIT_READY', label: 'Waiting for player', tone: 'warn', title: 'Waiting for the hand module', text: 'The hand module must reconnect before the player can confirm.' }
+          : { pill: 'WAIT_READY', label: 'Waiting for player', tone: 'warn', title: `Waiting for ${n}`, text: `Ask ${n} to press the button on the hand module to continue.` };
+      case 'ENDED':
+        return st.result === 'SUCCESS'
+          ? { pill: 'SUCCESS', label: 'Success', tone: 'success', title: 'Power restored!', text: `${n} guided the robot to the reactor. Press Reset to prepare the next game.` }
+          : { pill: 'TIMEOUT', label: 'Time up', tone: 'alert', title: 'Time is up', text: 'The station is still dark. Press Reset to prepare another try.' };
+      default:
+        return { pill: 'OFFLINE', label: st.state, tone: 'alert', title: 'Unknown state', text: `The console reported "${st.state}".` };
+    }
+  }
+
+  function renderStatus() {
+    const s = statusInfo();
+    ui.statePill.dataset.state = s.pill;
+    setText(ui.statePill, s.label);
+    ui.banner.dataset.tone = s.tone;
+    setText(ui.bannerTitle, s.title);                  // live region: changes are announced once
+    setText(ui.bannerText, s.text);
+  }
+
+  function renderMaze() {
+    const x = st ? st.robotX : CONFIG.START.x, y = st ? st.robotY : CONFIG.START.y;
+    const gx = st ? st.goalX : maze.size - 1, gy = st ? st.goalY : maze.size - 1;
+    ui.robot.style.transform = `translate(${x * 100}%, ${y * 100}%)`;
+    ui.reactor.style.transform = `translate(${gx * 100}%, ${gy * 100}%)`;
+    ui.robotFace.classList.toggle('left', facingLeft);
+    ui.robot.classList.toggle('idle', !st || st.state === 'IDLE');
+    ui.board.classList.toggle('powered', !!st && st.state === 'ENDED' && st.result === 'SUCCESS');
+
+    // One path, with "M" (move without drawing) wherever moves were missed
+    ui.trail.setAttribute('d', history.map((p, i) =>
+      `${i === 0 || p.jump ? 'M' : 'L'}${(p.x + 0.5) * CELL} ${(p.y + 0.5) * CELL}`).join(''));
+    ui.trailDots.innerHTML = history.slice(0, -1)
+      .map((p) => `<circle class="trail-dot" cx="${(p.x + 0.5) * CELL}" cy="${(p.y + 0.5) * CELL}" r="7"/>`).join('');
+
+    const moves = st ? st.moves : 0;
+    ui.boardInner.setAttribute('aria-label',
+      `Maze, ${maze.size} by ${maze.size}. Robot at column ${x}, row ${y}. Reactor at column ${gx}, row ${gy}. ${moves} moves so far.`);
+    setText(ui.mazeCoords, `Robot (${x}, ${y}) → Reactor (${gx}, ${gy})`);
+
+    const tilt = st && connected ? st.tilt : 'NONE';
+    dpadCells.forEach((c) => c.classList.toggle('on', c.dataset.dir === tilt));
+    setText(ui.tiltText, tilt);
+
+    const shown = history.slice(-10);
+    const html = shown.map((p, i) => {
+      const isNow = i === shown.length - 1;
+      const isStart = history.length <= 10 && i === 0 && !p.jump;
+      const label = isStart ? `Start (${p.x},${p.y})` : `(${p.x},${p.y})`;
+      const gap = p.jump ? '<li class="gap" aria-label="Missed moves">⋯</li>' : '';
+      return `${gap}<li${isNow ? ' class="now" aria-current="step"' : ''}>${label}</li>`;
+    }).join('');
+    if (ui.historyList.innerHTML !== html) ui.historyList.innerHTML = html;
+    let note = moves ? `${moves} move${moves > 1 ? 's' : ''}` : 'No moves yet';
+    if (history.length > 10) note += ' · last 10 positions shown';
+    if (historyGaps) note += ' · History incomplete: some moves were missed while the console was disconnected.';
+    setText(ui.historyNote, note);
+    ui.historyNote.classList.toggle('warn', historyGaps);
+  }
+
+  function renderTimer() {
+    const limit = st ? st.timeLimit : CONFIG.TIME_LIMIT;
+    const left = st ? st.timeLeft : limit;
+    let tone = 'idle', note = 'Waiting for the console';
+    if (st) {
+      if (st.state === 'IDLE') note = `Ready · ${mmss(limit)} per game`;
+      else if (st.state === 'ENDED') { tone = 'ended'; note = st.result === 'SUCCESS' ? `Finished with ${mmss(left)} to spare` : 'Time ran out'; }
+      else if (st.state === 'PAUSED' || st.state === 'WAIT_READY') { tone = 'frozen'; note = 'Timer frozen'; }
+      else if (left <= 30) { tone = 'low'; note = 'Less than 30 seconds left'; }
+      else { tone = 'run'; note = `${mmss(limit - left)} played`; }
+    }
+    ui.timer.dataset.tone = tone;
+    setText(ui.timerDigits, mmss(left));
+    setText(ui.timerNote, note);
+    ui.timerFill.style.width = (limit ? (left / limit) * 100 : 0) + '%';
+    ui.timerBar.setAttribute('aria-valuemax', limit);
+    ui.timerBar.setAttribute('aria-valuenow', left);
+    ui.timerBar.setAttribute('aria-valuetext', `${mmss(left)} left`);
+  }
+
+  function renderStats() {
+    const inGame = st && st.state !== 'IDLE';
+    setText(ui.statMoves, String(inGame ? st.moves : 0));
+    setText(ui.statHits, String(inGame ? st.wallHits : 0));
+    setText(ui.statTime, mmss(inGame ? st.timeLimit - st.timeLeft : 0));   // gap G4
+    setText(ui.statPauses, String(inGame ? pausesSeen : 0));
+  }
+
+  function renderControls() {
+    const ready = connected && !awaitingState && !!st;
+    const btns = { start: ui.btnStart, pause: ui.btnPause, resume: ui.btnResume, reset: ui.btnReset };
+    const focusedWasEnabled = Object.values(btns).find((b) => b === document.activeElement && !b.disabled);
+    btns.start.disabled = !(ready && st.state === 'IDLE' && st.playerId);
+    btns.pause.disabled = !(ready && st.state === 'RUNNING');
+    btns.resume.disabled = !(ready && st.state === 'PAUSED');
+    btns.reset.disabled = !ready;
+    // Keep keyboard focus on a useful control when the pressed one switches off
+    if (focusedWasEnabled && focusedWasEnabled.disabled) {
+      const next = [btns.pause, btns.resume, btns.start, btns.reset].find((b) => !b.disabled);
+      if (next) next.focus();
+    }
+    let hint = 'Controls switch on when the console is connected.';
+    if (ready) {
+      hint = {
+        IDLE: st.playerId ? `Press Start when ${nameOf()} is ready.` : 'Start unlocks once a player card is scanned.',
+        RUNNING: 'Pause freezes the timer and the maze.',
+        PAUSED: 'Resume asks the player to confirm with the hand-module button.',
+        WAIT_READY: 'Waiting for the hand-module button. Reset is still available.',
+        ENDED: 'Press Reset to prepare the next game. The result is kept for upload.'
+      }[st.state] || '';
+    }
+    setText(ui.ctrlHint, hint);
+  }
+
+  function renderResult() {
+    const s = snapshot;
+    ui.resultBox.dataset.kind = s ? s.result : 'none';
+    ui.resultGrid.hidden = !s;
+    if (!s) {
+      setText(ui.resultTitle, 'No finished game yet');
+      ui.saveStatus.dataset.save = 'none';
+      setText(ui.saveText, 'Nothing to save yet');
+      return;
+    }
+    setText(ui.resultTitle, s.result === 'SUCCESS' ? 'Station saved · SUCCESS' : 'Time ran out · TIMEOUT');
+    setText(ui.resSession, s.sessionId || '—');
+    setText(ui.resPlayer, s.player || '—');
+    setText(ui.resTime, s.time != null ? mmss(s.time) : '—');
+    setText(ui.resMoves, s.moves != null ? String(s.moves) : '—');
+    setText(ui.resHits, s.wallHits != null ? String(s.wallHits) : '—');
+    const online = st && st.firebaseConnected;
+    ui.saveStatus.dataset.save = s.saved ? 'ok' : 'wait';
+    setText(ui.saveText, s.saved ? 'Saved to Firebase'
+      : online ? 'Uploading to Firebase…' : 'Waiting for internet · kept on the console');
+  }
+
+  /* --- End-of-game dialog --- */
+  function showEnd(s) {
+    const success = s.result === 'SUCCESS';
+    const n = s.player || 'The player';
+    ui.endCard.dataset.result = s.result;
+    setText(ui.endTitle, success ? 'Power restored!' : 'Time is up');
+    setText(ui.endText, success
+      ? `${n} guided the repair robot to the energy reactor. The space station's lights are back on!`
+      : `The robot did not reach the reactor in time. Great effort, ${n} – the station is ready for another try.`);
+    setText(ui.endTime, mmss(s.time));
+    setText(ui.endMoves, String(s.moves));
+    setText(ui.endHits, String(s.wallHits));
+    if (ui.resetDialog.open) ui.resetDialog.close('cancel');
+    ui.endCard.classList.remove('play');
+    if (typeof ui.endDialog.showModal === 'function') ui.endDialog.showModal();
+    else ui.endDialog.setAttribute('open', '');
+    void ui.endCard.offsetWidth;                        // restart the animation
+    ui.endCard.classList.add('play');
+  }
+
+  /* --- Reset with confirmation --- */
+  function askReset() {
+    const inGame = st && ['RUNNING', 'PAUSED', 'WAIT_READY'].includes(st.state);
+    const text = inGame
+      ? 'The current game will stop and its result will not be saved. The player will be signed out.'
+      : st && st.state === 'ENDED'
+        ? 'The finished result is kept and will still be uploaded to Firebase. The player will be signed out.'
+        : st && st.playerId ? 'The player will be signed out.' : 'The console will go back to idle.';
+    setText(ui.resetText, text);
+    if (typeof ui.resetDialog.showModal === 'function') {
+      ui.resetDialog.returnValue = '';
+      ui.resetDialog.showModal();
+    } else if (window.confirm('Reset the game? ' + text)) sendCommand('RESET');
+  }
+
+  /* --- Wire up --- */
+  buildBoard();
+  ui.btnStart.addEventListener('click', () => sendCommand('START'));
+  ui.btnPause.addEventListener('click', () => sendCommand('PAUSE'));
+  ui.btnResume.addEventListener('click', () => sendCommand('RESUME'));
+  ui.btnReset.addEventListener('click', askReset);
+  ui.resetDialog.addEventListener('close', () => { if (ui.resetDialog.returnValue === 'reset') sendCommand('RESET'); });
+  ui.endDialog.addEventListener('close', () => ui.endCard.classList.remove('play'));
+  render();
+
+  return { attach(l) { link = l; }, onOpen, onClose, onMessage };
+}
+
+/* ---------- 6. SimPanel [SIMULATION ONLY] ---------- */
+function createSimPanel(sim) {
+  const hw = sim.hardware;
+  const panel = document.getElementById('simPanel');
+  const info = document.getElementById('simInfo');
+  const auto = document.getElementById('simAuto');
+  let note = '';
+  panel.hidden = false;
+
+  const say = (text) => { note = text; refresh(); };
+  function refresh() {
+    const i = hw.info();
+    info.textContent = `${note ? note + ' · ' : ''}Firebase: ${i.saved} saved, ${i.queued} waiting`;
+  }
+
+  panel.querySelectorAll('[data-card]').forEach((b) => b.addEventListener('click', () => {
+    const r = hw.scanCard(b.dataset.card);
+    say(r === 'ignored' ? 'Card ignored: cards are read only while idle' : `Card ${b.dataset.card} scanned`);
+  }));
+
+  const tiltButtons = {};
+  panel.querySelectorAll('[data-tilt]').forEach((b) => {
+    tiltButtons[b.dataset.tilt] = b;
+    b.addEventListener('click', () => hw.tilt(b.dataset.tilt));
+  });
+  const confirmBtn = document.getElementById('simConfirm');
+  confirmBtn.addEventListener('click', () => say(hw.pressButton() ? 'Hand-module button pressed' : 'Button press ignored (only used in WAIT_READY)'));
+
+  const showAutopilot = (on) => {
+    auto.setAttribute('aria-pressed', String(on));
+    auto.textContent = 'Autopilot: ' + (on ? 'on' : 'off');
+  };
+  auto.addEventListener('click', () => {
+    const want = auto.getAttribute('aria-pressed') !== 'true';
+    const on = hw.setAutopilot(want);
+    showAutopilot(on);
+    if (want && !on) say('Autopilot works only during a game');
+  });
+  hw.onAutopilotChange((on) => { showAutopilot(on); if (!on) say('Autopilot switched off'); });
+  document.getElementById('simConsole').addEventListener('change', (e) => hw.setConsoleOnline(e.target.checked));
+  document.getElementById('simHand').addEventListener('change', (e) => hw.setHandConnected(e.target.checked));
+  document.getElementById('simNet').addEventListener('change', (e) => hw.setInternet(e.target.checked));
+  document.getElementById('simLast10').addEventListener('click', () => say(hw.jumpToLast10() ? 'Jumped to the last 10 seconds' : 'Start a game first'));
+
+  // Keyboard shortcuts for the pretend hand module
+  const KEYS = { ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT' };
+  document.addEventListener('keydown', (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || document.querySelector('dialog[open]')) return;
+    if (e.target.closest && e.target.closest('input, select, textarea')) return;
+    const dir = KEYS[e.key];
+    if (dir) {
+      e.preventDefault();
+      hw.tilt(dir);
+      const b = tiltButtons[dir];
+      b.classList.add('hit'); setTimeout(() => b.classList.remove('hit'), 160);
+    } else if (e.key === 'b' || e.key === 'B') {
+      confirmBtn.click();
+    }
+  });
+  setInterval(refresh, 1000);
+  refresh();
+}
+
+/* ---------- 7. Decor: star field (generated, so the HTML stays small) ---------- */
+function drawStars() {
+  const svg = document.getElementById('stars');
+  if (!svg) return;
+  let seed = 20261213;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const groups = ['tw1', 'tw2', 'tw3'].map((cls) => {
+    const g = document.createElementNS(SVG_NS, 'g');
+    g.setAttribute('class', cls);
+    svg.appendChild(g);
+    return g;
+  });
+  for (let i = 0; i < 140; i++) {
+    const c = document.createElementNS(SVG_NS, 'circle');
+    c.setAttribute('cx', (rnd() * 1000).toFixed(1));
+    c.setAttribute('cy', (rnd() * 1000).toFixed(1));
+    c.setAttribute('r', (rnd() < 0.08 ? 1.5 + rnd() : 0.5 + rnd() * 0.8).toFixed(2));
+    c.setAttribute('opacity', (0.35 + rnd() * 0.65).toFixed(2));
+    groups[i % 3].appendChild(c);
+  }
+  for (let i = 0; i < 6; i++) {                          // a few four-point glints
+    const x = rnd() * 1000, y = rnd() * 1000, r = 5 + rnd() * 4;
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('class', 'glint');
+    p.setAttribute('d', `M${x} ${y - r}L${x + 1} ${y - 1}L${x + r} ${y}L${x + 1} ${y + 1}L${x} ${y + r}L${x - 1} ${y + 1}L${x - r} ${y}L${x - 1} ${y - 1}Z`);
+    groups[i % 2].appendChild(p);
+  }
+}
+
+/* ---------- 8. Boot ---------- */
+(function boot() {
+  drawStars();
+  const maze = Maze.parse(CONFIG.MAZE);
+  if (!Maze.shortestPath(maze, CONFIG.START, { x: maze.size - 1, y: maze.size - 1 })) {
+    console.error('CONFIG.MAZE: no path from the start to the reactor. Check the drawing.');
+  }
+  const sim = CONFIG.SIMULATION ? createSimulatedConsole(maze) : null;
+  const dashboard = createDashboard(maze);
+  const link = createConsoleLink(
+    { onOpen: dashboard.onOpen, onClose: dashboard.onClose, onMessage: dashboard.onMessage }, sim);
+  dashboard.attach(link);
+  if (sim) createSimPanel(sim);
+  else document.getElementById('simBadge').hidden = true;
+})();

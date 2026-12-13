@@ -1,0 +1,351 @@
+<!doctype html>
+<!--
+  IoT Escape Box · Facilitator Dashboard (Group 6)
+  Served by the ESP32 console at http://<console-ip>/  (protocol v1.1, section 1)
+  Files: index.html (structure) · style.css (look) · script.js (logic)
+  No external fonts, images or libraries: works without internet.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Escape Box · Mission Control</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ===== Decorative space background (hidden from screen readers) ===== -->
+<div class="space" aria-hidden="true">
+  <div class="nebula"></div>
+  <svg class="stars" id="stars" viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid slice"></svg>
+  <svg class="planet" viewBox="0 0 420 420">
+    <defs>
+      <radialGradient id="planetFill" cx="35%" cy="30%" r="78%">
+        <stop offset="0" stop-color="#9d8cff"/><stop offset=".45" stop-color="#4b3db5"/><stop offset="1" stop-color="#120d38"/>
+      </radialGradient>
+      <radialGradient id="planetAir" r="50%">
+        <stop offset=".8" stop-color="#7dd3fc" stop-opacity="0"/><stop offset=".93" stop-color="#7dd3fc" stop-opacity=".35"/><stop offset="1" stop-color="#7dd3fc" stop-opacity="0"/>
+      </radialGradient>
+      <clipPath id="planetClip"><circle cx="210" cy="210" r="132"/></clipPath>
+    </defs>
+    <circle cx="210" cy="210" r="160" fill="url(#planetAir)"/>
+    <g transform="rotate(-18 210 210)"><ellipse cx="210" cy="222" rx="212" ry="46" fill="none" stroke="#a5b4fc" stroke-opacity=".35" stroke-width="10"/></g>
+    <circle cx="210" cy="210" r="132" fill="url(#planetFill)"/>
+    <g clip-path="url(#planetClip)" fill="none" stroke="#c4b5fd" stroke-linecap="round" opacity=".28">
+      <path d="M60 150 C140 130 260 140 360 120" stroke-width="10"/>
+      <path d="M50 200 C150 185 270 200 370 180" stroke-width="6"/>
+      <path d="M60 255 C160 245 260 260 360 240" stroke-width="14"/>
+      <path d="M80 300 C170 292 250 305 340 292" stroke-width="5"/>
+    </g>
+    <g transform="rotate(-18 210 210)"><path d="M-2 222 A212 46 0 0 0 422 222" fill="none" stroke="#c7d2fe" stroke-opacity=".55" stroke-width="10"/></g>
+    <circle cx="372" cy="62" r="13" fill="#a5b4fc" opacity=".55"/>
+  </svg>
+</div>
+
+<a class="skip-link" href="#main">Skip to the dashboard</a>
+
+<!-- ===== Header ===== -->
+<header class="topbar">
+  <div class="ship" aria-hidden="true">
+    <svg viewBox="0 0 160 70">
+      <defs>
+        <linearGradient id="hull" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#eef5ff"/><stop offset="1" stop-color="#8ea6c9"/></linearGradient>
+        <linearGradient id="flameFill" x1="1" x2="0"><stop offset="0" stop-color="#7dd3fc"/><stop offset=".5" stop-color="#a78bfa" stop-opacity=".7"/><stop offset="1" stop-color="#a78bfa" stop-opacity="0"/></linearGradient>
+      </defs>
+      <path class="flame" d="M31 35 L2 28 L9 35 L2 42 Z" fill="url(#flameFill)"/>
+      <path d="M58 24 L76 7 H90 L84 24 Z" fill="#5b6fb0"/>
+      <path d="M58 46 L76 63 H90 L84 46 Z" fill="#46558f"/>
+      <path d="M34 24 H98 C120 24 140 30 152 35 C140 40 120 46 98 46 H34 Z" fill="url(#hull)"/>
+      <path d="M118 28 C130 29 141 32 147 35 C141 38 130 41 118 42 Z" fill="#5cd3ff"/>
+      <rect x="29" y="27" width="7" height="16" rx="2" fill="#3b4a78"/>
+      <circle cx="70" cy="35" r="3" fill="#5cd3ff"/><circle cx="82" cy="35" r="3" fill="#a78bfa"/><circle cx="94" cy="35" r="3" fill="#5cd3ff"/>
+    </svg>
+  </div>
+  <div class="brand">
+    <p class="eyebrow">IoT Escape Box · Space Station Rescue</p>
+    <h1>Mission Control</h1>
+    <p class="sub">Facilitator dashboard · Maze puzzle · Movement only · Level 1</p>
+  </div>
+  <div class="top-meta">
+    <div class="session"><span class="meta-label">Session</span><span class="mono" id="sessionId">—</span></div>
+    <span class="sim-badge" id="simBadge">Simulation mode</span>
+  </div>
+</header>
+
+<!-- ===== Dashboard ===== -->
+<main id="main" class="dash" tabindex="-1">
+
+  <!-- Left column -->
+  <div class="col col-left">
+    <section class="panel p-player" aria-labelledby="h-player">
+      <h2 class="ph" id="h-player">Player</h2>
+      <div class="player" id="playerBox" data-empty="">
+        <div class="avatar" id="playerAvatar" aria-hidden="true">?</div>
+        <div class="player-id">
+          <p class="player-name" id="playerName">No player yet</p>
+          <p class="player-card mono" id="playerCard">Waiting for an RFID card</p>
+        </div>
+      </div>
+      <p class="chip" id="playerStatus" data-tone="wait">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h4M7 14h6"/><path d="M16 9.5a3 3 0 0 1 0 5"/></svg>
+        <span id="playerStatusText">Ask the player to hold their card near the console</span>
+      </p>
+    </section>
+
+    <section class="panel p-conn" aria-labelledby="h-conn">
+      <h2 class="ph" id="h-conn">Connections</h2>
+      <ul class="conn-list">
+        <li class="conn" id="connConsole" data-status="unknown"><span class="conn-icon" aria-hidden="true"></span><span class="conn-name">Console<small>WebSocket</small></span><span class="conn-val" id="connConsoleVal">Connecting…</span></li>
+        <li class="conn" id="connHand" data-status="unknown"><span class="conn-icon" aria-hidden="true"></span><span class="conn-name">Hand module<small>ESP-NOW</small></span><span class="conn-val" id="connHandVal">Unknown</span></li>
+        <li class="conn" id="connFirebase" data-status="unknown"><span class="conn-icon" aria-hidden="true"></span><span class="conn-name">Firebase<small>Cloud results</small></span><span class="conn-val" id="connFirebaseVal">Unknown</span></li>
+      </ul>
+    </section>
+
+    <section class="panel p-result" aria-labelledby="h-result">
+      <h2 class="ph" id="h-result">Game result</h2>
+      <div class="result" id="resultBox" data-kind="none">
+        <p class="result-title" id="resultTitle">No finished game yet</p>
+        <dl class="result-grid" id="resultGrid" hidden>
+          <dt>Session</dt><dd class="mono" id="resSession">—</dd>
+          <dt>Player</dt><dd id="resPlayer">—</dd>
+          <dt>Active time</dt><dd class="mono" id="resTime">—</dd>
+          <dt>Moves</dt><dd class="mono" id="resMoves">—</dd>
+          <dt>Wall hits</dt><dd class="mono" id="resHits">—</dd>
+        </dl>
+        <p class="save" id="saveStatus" data-save="none"><span class="save-dot" aria-hidden="true"></span><span id="saveText">Nothing to save yet</span></p>
+      </div>
+    </section>
+  </div>
+
+  <!-- Centre column -->
+  <div class="col col-center">
+    <section class="panel p-status" aria-labelledby="h-status">
+      <div class="status-head">
+        <h2 class="ph" id="h-status">Game status</h2>
+        <span class="state-pill" id="statePill" data-state="OFFLINE">Connecting</span>
+      </div>
+      <div class="banner" id="banner" data-tone="idle" role="status" aria-live="polite">
+        <p class="banner-title" id="bannerTitle">Connecting to the console…</p>
+        <p class="banner-text" id="bannerText">The dashboard updates by itself once the console answers.</p>
+      </div>
+      <p class="last-event" id="lastEvent">Last event: —</p>
+    </section>
+
+    <section class="panel p-maze" aria-labelledby="h-maze">
+      <div class="maze-head">
+        <h2 class="ph" id="h-maze">Live maze · Service tunnels</h2>
+        <p class="mono muted small" id="mazeCoords">Robot (0, 0) → Reactor (4, 4)</p>
+      </div>
+      <div class="maze-wrap">
+        <div class="board" id="board">
+          <div class="board-inner" id="boardInner" role="img" aria-label="Maze">
+            <svg class="board-svg" viewBox="0 0 500 500" aria-hidden="true">
+              <g id="floor"></g>
+              <path class="trail" id="trail" d=""/>
+              <g id="trailDots"></g>
+              <path class="walls-glow" id="wallsGlow" d=""/>
+              <path class="walls" id="walls" d=""/>
+            </svg>
+            <!-- Energy reactor (destination) -->
+            <div class="token reactor" id="reactor" aria-hidden="true">
+              <svg viewBox="0 0 100 100">
+                <defs><radialGradient id="reactorCore"><stop offset="0" stop-color="#ffffff"/><stop offset=".3" stop-color="#8be3ff"/><stop offset=".65" stop-color="#8b5cf6" stop-opacity=".55"/><stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/></radialGradient></defs>
+                <circle class="r-glow" cx="50" cy="50" r="48" fill="url(#reactorCore)"/>
+                <g class="r-ring"><circle cx="50" cy="50" r="35" fill="none" stroke="#b9a6ff" stroke-width="2.5" stroke-dasharray="9 6"/></g>
+                <circle cx="50" cy="50" r="24" fill="#0b1430" stroke="#5cd3ff" stroke-width="3"/>
+                <circle class="r-core" cx="50" cy="50" r="15" fill="#c9f2ff"/>
+                <path d="M47 39 H55 L51 48 H57 L45 62 L49 51 H43 Z" fill="#4f35c8"/>
+              </svg>
+            </div>
+            <!-- Repair robot -->
+            <div class="token robot idle" id="robot" aria-hidden="true">
+              <div class="robot-shake" id="robotShake">
+                <div class="robot-face" id="robotFace">
+                  <svg viewBox="0 0 64 64">
+                    <ellipse cx="32" cy="58" rx="15" ry="2.5" fill="#000" opacity=".4"/>
+                    <rect x="15" y="46" width="34" height="9" rx="4.5" fill="#2f4573"/>
+                    <circle cx="22" cy="50.5" r="2" fill="#9cc4ff"/><circle cx="32" cy="50.5" r="2" fill="#9cc4ff"/><circle cx="42" cy="50.5" r="2" fill="#9cc4ff"/>
+                    <rect x="19" y="35" width="26" height="12" rx="3" fill="#d6e5fa"/>
+                    <rect class="robot-core" x="28" y="38" width="8" height="6" rx="1.5" fill="#5cd3ff"/>
+                    <path d="M45 40 L53 35" stroke="#d6e5fa" stroke-width="3.2" stroke-linecap="round"/>
+                    <path d="M53 35 l4 -3 M53 35 l1.5 4.5" stroke="#ffb547" stroke-width="2.6" stroke-linecap="round"/>
+                    <rect x="13" y="12" width="38" height="24" rx="10" fill="#eef5ff"/>
+                    <rect x="17" y="16" width="30" height="15" rx="6.5" fill="#0b1830"/>
+                    <circle cx="26" cy="23.5" r="3.2" fill="#5cd3ff"/><circle cx="38" cy="23.5" r="3.2" fill="#5cd3ff"/>
+                    <path d="M32 12 V6" stroke="#d6e5fa" stroke-width="2"/><circle class="antenna" cx="32" cy="5" r="3" fill="#ffb547"/>
+                  </svg>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="maze-side">
+          <div>
+            <p class="side-label">Hand tilt</p>
+            <div class="tilt-row">
+              <div class="dpad" id="dpad" aria-hidden="true">
+                <span></span><span data-dir="UP">▲</span><span></span>
+                <span data-dir="LEFT">◀</span><span class="center"></span><span data-dir="RIGHT">▶</span>
+                <span></span><span data-dir="DOWN">▼</span><span></span>
+              </div>
+              <p class="tilt-text mono" id="tiltText">NONE</p>
+            </div>
+          </div>
+          <div>
+            <p class="side-label">Movement history</p>
+            <ol class="history-list" id="historyList" aria-label="Robot positions, oldest first"></ol>
+            <p class="muted small" id="historyNote">No moves yet</p>
+          </div>
+          <ul class="legend">
+            <li><span class="sw sw-robot"></span>Repair robot</li>
+            <li><span class="sw sw-reactor"></span>Energy reactor (goal)</li>
+            <li><span class="sw sw-trail"></span>Path so far</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Right column -->
+  <div class="col col-right">
+    <section class="panel p-timer" aria-labelledby="h-timer">
+      <h2 class="ph" id="h-timer">Time left</h2>
+      <div class="timer" id="timer" data-tone="idle">
+        <p class="timer-digits mono" id="timerDigits">05:00</p>
+        <p class="timer-note" id="timerNote">Waiting for the console</p>
+        <div class="bar" id="timerBar" role="progressbar" aria-label="Time left" aria-valuemin="0" aria-valuemax="300" aria-valuenow="300"><div class="bar-fill" id="timerFill"></div></div>
+      </div>
+    </section>
+
+    <section class="panel p-controls" aria-labelledby="h-ctrl">
+      <h2 class="ph" id="h-ctrl">Controls</h2>
+      <div class="controls">
+        <button class="btn btn-start" id="btnStart" type="button" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>Start</button>
+        <button class="btn btn-pause" id="btnPause" type="button" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="6" y="4.5" width="4" height="15" rx="1"/><rect x="14" y="4.5" width="4" height="15" rx="1"/></svg>Pause</button>
+        <button class="btn btn-resume" id="btnResume" type="button" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></svg>Resume</button>
+        <button class="btn btn-reset" id="btnReset" type="button" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>Reset</button>
+      </div>
+      <p class="hint" id="ctrlHint">Controls switch on when the console is connected.</p>
+    </section>
+
+    <section class="panel p-stats" aria-labelledby="h-stats">
+      <h2 class="ph" id="h-stats">Game statistics</h2>
+      <dl class="stats">
+        <div class="stat"><dt>Moves</dt><dd id="statMoves">0</dd></div>
+        <div class="stat"><dt>Wall hits</dt><dd id="statHits">0</dd></div>
+        <div class="stat"><dt>Active time</dt><dd id="statTime">00:00</dd></div>
+        <div class="stat"><dt>Pauses</dt><dd id="statPauses">0</dd></div>
+      </dl>
+    </section>
+  </div>
+</main>
+
+<!-- ===== Simulation panel: stands in for the hardware (removed when CONFIG.SIMULATION is false) ===== -->
+<section class="panel sim" id="simPanel" aria-labelledby="h-sim" hidden>
+  <div class="sim-head">
+    <h2 class="ph" id="h-sim">Simulation panel</h2>
+    <p class="muted small">Pretends to be the console hardware while no ESP32 is connected. Not part of the real dashboard.</p>
+  </div>
+  <div class="sim-grid">
+    <fieldset class="sim-box">
+      <legend>RFID reader (PN532)</legend>
+      <button class="btn btn-ghost btn-sim" type="button" data-card="04A1B2C3">Scan Dana's card</button>
+      <button class="btn btn-ghost btn-sim" type="button" data-card="04D5E6F7">Scan Noam's card</button>
+      <button class="btn btn-ghost btn-sim" type="button" data-card="04FFEE01">Scan an unknown card</button>
+    </fieldset>
+    <fieldset class="sim-box">
+      <legend>Hand module</legend>
+      <div class="sim-dpad">
+        <button class="btn btn-ghost" type="button" data-tilt="UP" aria-label="Tilt up">▲</button>
+        <button class="btn btn-ghost" type="button" data-tilt="LEFT" aria-label="Tilt left">◀</button>
+        <button class="btn btn-ghost" type="button" data-tilt="DOWN" aria-label="Tilt down">▼</button>
+        <button class="btn btn-ghost" type="button" data-tilt="RIGHT" aria-label="Tilt right">▶</button>
+      </div>
+      <button class="btn btn-ghost btn-sim" type="button" id="simConfirm">Press the hand-module button</button>
+      <button class="btn btn-ghost btn-sim" type="button" id="simAuto" aria-pressed="false">Autopilot: off</button>
+      <p class="muted small">Keyboard: arrow keys tilt, <kbd>B</kbd> presses the button.</p>
+    </fieldset>
+    <fieldset class="sim-box">
+      <legend>Links</legend>
+      <label class="switch">Console link (WebSocket)<input type="checkbox" id="simConsole" checked></label>
+      <label class="switch">Hand module linked<input type="checkbox" id="simHand" checked></label>
+      <label class="switch">Internet / Firebase<input type="checkbox" id="simNet" checked></label>
+    </fieldset>
+    <fieldset class="sim-box">
+      <legend>Scenarios</legend>
+      <button class="btn btn-ghost btn-sim" type="button" id="simLast10">Jump to the last 10 seconds</button>
+      <p class="sim-info mono" id="simInfo" aria-live="polite"></p>
+    </fieldset>
+  </div>
+</section>
+
+<!-- ===== Reset confirmation ===== -->
+<dialog class="modal-dialog" id="resetDialog" aria-labelledby="resetTitle" aria-describedby="resetText">
+  <form method="dialog" class="modal">
+    <h2 id="resetTitle">Reset the game?</h2>
+    <p id="resetText">The player will be signed out.</p>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" value="cancel" autofocus>Keep playing</button>
+      <button class="btn btn-danger" value="reset">Yes, reset</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ===== End of game: power restored / time up ===== -->
+<dialog class="modal-dialog end-dialog" id="endDialog" aria-labelledby="endTitle" aria-describedby="endText">
+  <div class="modal end-card" id="endCard" data-result="SUCCESS">
+    <svg class="station" viewBox="0 0 360 220" aria-hidden="true">
+      <defs><radialGradient id="stationGlow"><stop offset="0" stop-color="#e0f7ff"/><stop offset=".4" stop-color="#7dd3fc" stop-opacity=".7"/><stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/></radialGradient></defs>
+      <circle class="st-halo" cx="180" cy="110" r="95" fill="url(#stationGlow)"/>
+      <path class="st-flow" style="--d:.5s" d="M180 110 H24"/>
+      <path class="st-flow" style="--d:.5s" d="M180 110 H336"/>
+      <path class="st-flow" style="--d:.7s" d="M180 110 V18"/>
+      <path class="st-flow" style="--d:.7s" d="M180 110 V202"/>
+      <g class="st-panels">
+        <rect class="st-cell" style="--d:1.3s" x="12" y="84" width="24" height="22"/><rect class="st-cell" style="--d:1.4s" x="38" y="84" width="24" height="22"/>
+        <rect class="st-cell" style="--d:1.35s" x="12" y="110" width="24" height="22"/><rect class="st-cell" style="--d:1.45s" x="38" y="110" width="24" height="22"/>
+        <rect class="st-cell" style="--d:1.3s" x="298" y="84" width="24" height="22"/><rect class="st-cell" style="--d:1.4s" x="324" y="84" width="24" height="22"/>
+        <rect class="st-cell" style="--d:1.35s" x="298" y="110" width="24" height="22"/><rect class="st-cell" style="--d:1.45s" x="324" y="110" width="24" height="22"/>
+      </g>
+      <ellipse class="st-ring" cx="180" cy="110" rx="86" ry="28"/>
+      <rect class="st-body" x="96" y="96" width="50" height="28" rx="6"/>
+      <rect class="st-body" x="214" y="96" width="50" height="28" rx="6"/>
+      <rect class="st-body" x="164" y="22" width="32" height="46" rx="6"/>
+      <rect class="st-body" x="164" y="152" width="32" height="46" rx="6"/>
+      <rect class="st-win" style="--d:1.0s" x="104" y="105" width="8" height="10" rx="2"/><rect class="st-win" style="--d:1.1s" x="117" y="105" width="8" height="10" rx="2"/><rect class="st-win" style="--d:1.2s" x="130" y="105" width="8" height="10" rx="2"/>
+      <rect class="st-win" style="--d:1.0s" x="222" y="105" width="8" height="10" rx="2"/><rect class="st-win" style="--d:1.1s" x="235" y="105" width="8" height="10" rx="2"/><rect class="st-win" style="--d:1.2s" x="248" y="105" width="8" height="10" rx="2"/>
+      <rect class="st-win" style="--d:1.15s" x="175" y="30" width="10" height="8" rx="2"/><rect class="st-win" style="--d:1.25s" x="175" y="44" width="10" height="8" rx="2"/>
+      <rect class="st-win" style="--d:1.15s" x="175" y="168" width="10" height="8" rx="2"/><rect class="st-win" style="--d:1.25s" x="175" y="182" width="10" height="8" rx="2"/>
+      <circle class="st-hub" cx="180" cy="110" r="26"/>
+      <circle class="st-core" cx="180" cy="110" r="13"/>
+      <circle class="st-alarm" cx="110" cy="99" r="2.5"/><circle class="st-alarm" cx="250" cy="99" r="2.5"/>
+      <circle class="st-spark" style="--d:.9s;--tx:-70px;--ty:-40px" cx="180" cy="110" r="3"/>
+      <circle class="st-spark" style="--d:.95s;--tx:72px;--ty:-36px" cx="180" cy="110" r="2.5"/>
+      <circle class="st-spark" style="--d:1s;--tx:-60px;--ty:48px" cx="180" cy="110" r="2.5"/>
+      <circle class="st-spark" style="--d:1.05s;--tx:64px;--ty:44px" cx="180" cy="110" r="3"/>
+      <circle class="st-spark" style="--d:1.1s;--tx:0px;--ty:-80px" cx="180" cy="110" r="2"/>
+      <circle class="st-spark" style="--d:1.1s;--tx:0px;--ty:82px" cx="180" cy="110" r="2"/>
+    </svg>
+    <h2 class="end-title" id="endTitle">Power restored!</h2>
+    <p class="end-text" id="endText">The repair robot reached the reactor.</p>
+    <dl class="end-stats">
+      <div><dt>Active time</dt><dd id="endTime">—</dd></div>
+      <div><dt>Moves</dt><dd id="endMoves">—</dd></div>
+      <div><dt>Wall hits</dt><dd id="endHits">—</dd></div>
+    </dl>
+    <form method="dialog"><button class="btn btn-start end-btn" value="ok" autofocus>Continue</button></form>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="script.js"></script>
+</body>
+</html>
