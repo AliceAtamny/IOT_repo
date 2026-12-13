@@ -1,0 +1,359 @@
+# IoT Escape Box – Website ↔ Console Communication Protocol (POC)
+
+**Group 6** · Version 1.1 (POC) · Scope: the **Maze** puzzle controlled by the wireless hand module, with RFID player identification.
+
+The website team and the console team use this document as the shared contract, so both sides can be built in parallel. It does not include implementation code.
+
+**Changes from v1.0:**
+- PN532 RFID player identification is now part of the POC.
+- The maze is fixed, solvable, 5 × 5, with visible walls (Movement Only, level 1).
+- The only physical button is on the hand module. It sends `CONFIRM` over ESP-NOW.
+- The console hosts the website as well as the WebSocket.
+- New `state` fields: `playerId`, `playerName`, `firebaseConnected` and `resultSaved`.
+- Session IDs stay unique across restarts.
+- A finished result is kept for upload even after `RESET`.
+
+---
+
+## 1. Architecture
+
+```
+ Hand module (ESP32 + MPU6500 + 1 push button)
+        │  ESP-NOW: tilt data + CONFIRM      ← message format set by the console team
+        ▼
+ PN532 RFID ──I²C──► Console (ESP32)
+                       │  HTTP server  http://<console-ip>/    (serves the website files)
+                       │  WebSocket    ws://<console-ip>/ws    (live data + commands)
+                       │        ▲ │
+                       │        │ ▼
+                       │     Website (browser, JavaScript)
+                       │        │
+                       └──► Firebase (HTTPS) ◄── reads results (browser needs internet)
+```
+
+- **The console is the single source of truth.** It runs the game, the timer, the maze, the state machine and player identification. The website only shows what the console reports and sends commands. It never computes game logic.
+- **The console hosts the website.** The HTML, CSS and JS files are stored on the console and served by its HTTP server at `http://<console-ip>/`. The facilitator opens this address in a browser.
+- **WebSocket server:** on the console, at `ws://<console-ip>/ws`, on the same port **80** as the HTTP server. Port 80 is used because the lab network (ICST) blocks some ports.
+- **Automatic connection:** the website builds the WebSocket address from the hostname of the page it was loaded from (`location.hostname`), so no IP address is typed into the code. Because the page is plain `http://`, the browser allows the plain `ws://` connection.
+- **Console IP address:** printed to the Serial Monitor at boot. The console and the facilitator's computer must be on the same Wi-Fi network.
+- **Only one website client** is expected in the POC. If more connect, the console sends the same messages to all of them.
+- **Message format:** all messages are JSON text frames, encoded as UTF-8. Use ArduinoJson on the console and `JSON.parse` / `JSON.stringify` on the website.
+
+**POC scope (simplified from the full design in the User Stories):**
+- **Puzzle:** the maze puzzle only, in Movement Only mode at level 1.
+- **Maze:** one **fixed, solvable 5 × 5 maze**, hard-coded on the console. Walls are visible on the console display. The start is at (0,0) and the goal at (4,4).
+- **Players:** identified with the PN532. The list of known cards (card UID → name) is fixed in the console code.
+- **Out of scope:**
+  - random maze generation
+  - calibration, hints and level changes
+  - assigning or cancelling cards
+  - remote control through Firebase
+
+---
+
+## 2. Commands: Website → Console
+
+| Command | Allowed in state | Description | Expected console behavior |
+|---|---|---|---|
+| `START` | `IDLE` **and** a player is identified (`playerId` is not `null`) | Start a new game for the identified player. | 1. Creates a new unique `sessionId` (see §8).<br>2. Loads the fixed maze, places the robot at (0,0) and sets the timer.<br>3. Moves to `RUNNING`.<br>4. Sends `ack`, then `state`. |
+| `PAUSE` | `RUNNING` | The facilitator pauses the game. | Freezes the timer and ignores hand-module tilt for the maze. Moves to `PAUSED`. Sends `ack`, then `state`. |
+| `RESUME` | `PAUSED` | The facilitator allows the game to continue. | **Does not resume play directly.** Moves to `WAIT_READY`, and the display shows "Press the hand-module button when ready". The timer stays frozen. Play continues only after the player presses the **hand-module button**, which sends `CONFIRM` to the console over ESP-NOW (see §4). Sends `ack`, then `state`. |
+| `RESET` | any state | Return to idle. | 1. Stops the current game and clears the timer, the robot position and the identified player. Moves to `IDLE`.<br>2. A game stopped before `ENDED` is **not saved**.<br>3. A result that is already **waiting for upload stays queued** and is still uploaded (see §8).<br>4. Sends `ack`, then `state`. |
+
+When a command is not allowed, the console **changes nothing** and replies with an `ack` where `"ok": false`:
+- `INVALID_STATE` when the command does not fit the current state.
+- `NO_PLAYER` for `START` while `IDLE` with no identified player.
+
+**Inputs from the console's own hardware (not website commands):**
+- **RFID card scan:** handled only in `IDLE`.
+  - A known card sets (or replaces) the player.
+  - An unknown card leaves the player unchanged.
+  - A card scanned in any other state is ignored.
+- **`CONFIRM` from the hand-module button:** handled only in `WAIT_READY`. It is ignored in every other state.
+
+---
+
+## 3. Live data: Console → Website
+
+The `state` message carries these fields (see §5 for the full message).
+
+| Field | Type | Description | Possible values | Example |
+|---|---|---|---|---|
+| `state` | string | Current game state | `IDLE`, `RUNNING`, `PAUSED`, `WAIT_READY`, `ENDED` | `"RUNNING"` |
+| `playerId` | string or null | UID of the identified RFID card, in uppercase hex | `null` until a known card is scanned; cleared by `RESET` | `"04A1B2C3"` |
+| `playerName` | string or null | Name linked to that card in the console's fixed list | `null` when `playerId` is `null` | `"Dana"` |
+| `sessionId` | string or null | ID of the current game, or, in `IDLE`, of the last game that reached `ENDED`. Also used as the Firebase key. | `null` if no game has ended since boot | `"S-000124"` |
+| `timeLeft` | int (seconds) | Remaining game time. Frozen in `PAUSED` and `WAIT_READY`. | 0 … `timeLimit` | `173` |
+| `timeLimit` | int (seconds) | Total game time | fixed for the POC: `300` | `300` |
+| `mazeSize` | int | Maze width and height in cells | `5` | `5` |
+| `robotX` | int | Robot column (0 = left) | 0 … 4 | `2` |
+| `robotY` | int | Robot row (0 = top) | 0 … 4 | `1` |
+| `goalX` | int | Exit (reactor room) column | `4` (fixed) | `4` |
+| `goalY` | int | Exit row | `4` (fixed) | `4` |
+| `moves` | int | Successful robot moves in the current game | ≥ 0 | `9` |
+| `wallHits` | int | Attempts to move into a wall in the current game | ≥ 0 | `3` |
+| `tilt` | string | Current direction read from the hand module | `NONE`, `UP`, `DOWN`, `LEFT`, `RIGHT` | `"LEFT"` |
+| `handConnected` | bool | Hand module currently linked over ESP-NOW | `true` / `false` | `true` |
+| `firebaseConnected` | bool | Console has Wi-Fi with internet, and its Firebase client is ready (its last Firebase request succeeded) | `true` / `false` | `true` |
+| `result` | string or null | Outcome of the game in `sessionId` | `null` while a game runs, or when no game has ended; `SUCCESS` or `TIMEOUT` after `ENDED` | `null` |
+| `resultSaved` | bool or null | Whether Firebase has **confirmed** the write of the result of `sessionId` | `null` when there is no result; `false` while waiting for upload; `true` only after Firebase confirms the write | `false` |
+
+**In `IDLE` after `RESET`:**
+- The live game fields go back to their start values: `timeLeft = timeLimit`, robot at (0,0), `moves = 0`, `wallHits = 0`.
+- `sessionId`, `result` and `resultSaved` keep showing the **last finished game** until the next `START`, so the website can follow its upload.
+
+---
+
+## 4. Game states and transitions
+
+| State | Meaning |
+|---|---|
+| `IDLE` | No game is running. A player is identified by scanning an RFID card. `START` is allowed only once a player is identified. |
+| `RUNNING` | The game is active. The timer runs and tilting the hand module moves the robot. |
+| `PAUSED` | The game is frozen by the facilitator. The timer is stopped and tilt is ignored. |
+| `WAIT_READY` | The facilitator sent `RESUME`. The game stays frozen until the player presses the hand-module button (`CONFIRM`). |
+| `ENDED` | The robot reached the goal (`SUCCESS`) or the time ran out (`TIMEOUT`). The result is queued for upload to Firebase. |
+
+```
+     known card scanned
+        ┌──────┐
+        ▼      │          START (player identified)          PAUSE
+       IDLE ───┴──────────────────────────────► RUNNING ──────────► PAUSED
+        ▲                                        ▲   │                 │ RESUME
+        │                                        │   │                 ▼
+        │       CONFIRM (hand-module button,     └───┼───────────── WAIT_READY
+        │       via ESP-NOW)                         │
+        │                                            │ goal reached / timeLeft = 0
+        │                                            ▼
+        └──────────────── RESET ──────────────── ENDED   (result queued for upload)
+
+  RESET from any state → IDLE (player cleared; a queued result is still uploaded)
+```
+
+| From | Trigger | To |
+|---|---|---|
+| `IDLE` | Known RFID card scanned | `IDLE` (player set or replaced) |
+| `IDLE` | `START` command, with a player identified | `RUNNING` |
+| `RUNNING` | `PAUSE` command | `PAUSED` |
+| `PAUSED` | `RESUME` command | `WAIT_READY` |
+| `WAIT_READY` | `CONFIRM` from the hand-module button (ESP-NOW) | `RUNNING` |
+| `RUNNING` | Robot reaches (4,4) | `ENDED` (`result = SUCCESS`) |
+| `RUNNING` | `timeLeft` reaches 0 | `ENDED` (`result = TIMEOUT`) |
+| any | `RESET` command | `IDLE` |
+
+A new game always starts from `IDLE`. After `ENDED`, the facilitator sends `RESET`, and the next player scans a card.
+
+If the hand module is disconnected during `WAIT_READY`, `CONFIRM` cannot arrive. The game stays in `WAIT_READY` until the link returns, or until the facilitator sends `RESET`.
+
+---
+
+## 5. JSON message format
+
+Every message is one JSON object with a **`type`** field. The other fields depend on the type.
+
+### 5.1 Website → Console
+
+**`command`**
+
+```json
+{ "type": "command", "cmd": "START", "id": 1 }
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `cmd` | string | `START`, `PAUSE`, `RESUME` or `RESET` |
+| `id` | int | Increasing counter set by the website, so it can match each `ack` to its command |
+
+More examples:
+
+```json
+{ "type": "command", "cmd": "PAUSE",  "id": 2 }
+{ "type": "command", "cmd": "RESUME", "id": 3 }
+{ "type": "command", "cmd": "RESET",  "id": 4 }
+```
+
+### 5.2 Console → Website
+
+**`ack`**: the reply to each command.
+
+```json
+{ "type": "ack", "id": 2, "cmd": "PAUSE", "ok": true }
+```
+
+```json
+{ "type": "ack", "id": 1, "cmd": "START", "ok": false, "reason": "NO_PLAYER" }
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | int | The `id` of the command being answered |
+| `cmd` | string | The command being answered |
+| `ok` | bool | `true` if the command was carried out |
+| `reason` | string | Present only when `ok` is `false`: `INVALID_STATE`, `NO_PLAYER`, `UNKNOWN_COMMAND` or `BAD_JSON` |
+
+For `BAD_JSON` the console cannot read the `id` or `cmd`, so it sends `"id": -1` and `"cmd": ""`.
+
+**`state`**: a full snapshot with all the fields from §3.
+
+```json
+{
+  "type": "state",
+  "state": "RUNNING",
+  "playerId": "04A1B2C3",
+  "playerName": "Dana",
+  "sessionId": "S-000124",
+  "timeLeft": 173,
+  "timeLimit": 300,
+  "mazeSize": 5,
+  "robotX": 2, "robotY": 1,
+  "goalX": 4,  "goalY": 4,
+  "moves": 9,
+  "wallHits": 3,
+  "tilt": "LEFT",
+  "handConnected": true,
+  "firebaseConnected": true,
+  "result": null,
+  "resultSaved": null
+}
+```
+
+**`event`**: a one-time event the website can show, for example as a log line or a sound.
+
+```json
+{ "type": "event", "event": "WALL_HIT" }
+```
+
+```json
+{ "type": "event", "event": "RESULT_SAVED", "sessionId": "S-000124" }
+```
+
+| `event` value | Extra fields | When it is sent |
+|---|---|---|
+| `PLAYER_IDENTIFIED` | — | A known card was scanned in `IDLE`. The new `state` carries `playerId` and `playerName`. |
+| `CARD_UNKNOWN` | `cardId` (string) | A card that is not in the console's list was scanned in `IDLE`. The player is unchanged. |
+| `WALL_HIT` | — | The player tilted toward a wall. The robot did not move. |
+| `PLAYER_READY` | — | The hand-module button sent `CONFIRM` in `WAIT_READY`. The game is running again. |
+| `GOAL_REACHED` | — | The robot reached the exit. |
+| `TIME_UP` | — | The timer reached 0. |
+| `HAND_DISCONNECTED` / `HAND_CONNECTED` | — | The ESP-NOW link to the hand module was lost or restored. In the POC this is reported only; the game does not pause automatically. |
+| `RESULT_SAVED` | `sessionId` (string) | Firebase confirmed the write of that session's result. This is also sent for a result that was queued before a later `RESET` or `START`. |
+
+The `state` message always holds the full truth. An `event` only adds context, so the website must not rebuild the game state from events.
+
+---
+
+## 6. When messages are sent
+
+| Message | Direction | When |
+|---|---|---|
+| `command` | Website → Console | When the facilitator clicks a button |
+| `ack` | Console → Website | Right after each command is handled |
+| `state` | Console → Website | See the list below |
+| `event` | Console → Website | Right after it happens, before the `state` message that follows it |
+
+The console sends `state`:
+
+- **(a)** right after a client connects;
+- **(b)** right after any field changes, including:
+  - state changes
+  - robot moves
+  - a card scan
+  - `handConnected`, `firebaseConnected` or `resultSaved` changing
+
+  Changes to `timeLeft` and `tilt` alone are left to the periodic messages.
+- **(c)** every **500 ms** while `RUNNING`;
+- **(d)** every **2 s** in the other states, as a keep-alive.
+
+Website rules:
+
+- After `ws.onopen`, wait for the first `state` message before enabling the buttons.
+- Enable only the buttons allowed in the current state (see §2). **Start** is enabled only when `state` is `IDLE` and `playerId` is not `null`.
+- If the connection closes, show "Disconnected" and try to reconnect every 3 seconds. After reconnecting, the first `state` message brings the page up to date.
+
+---
+
+## 7. Example: a full game
+
+In this example the internet drops near the end of the game, to show that a result survives a `RESET` and is uploaded later.
+
+| # | Direction | Message | Notes |
+|---|---|---|---|
+| 1 | Console boots | — | The Serial Monitor shows the console IP, e.g. `192.168.1.50`. The session counter is read from NVS (last used: 123). |
+| 2 | Browser | Opens `http://192.168.1.50/` | The console serves the website, which connects to `ws://192.168.1.50/ws` |
+| 3 | C → W | `{"type":"state","state":"IDLE","playerId":null,"playerName":null,"sessionId":null,"firebaseConnected":true,"result":null,"resultSaved":null,...}` | Start is disabled: no player yet |
+| 4 | Player | Holds an RFID card near the PN532 | |
+| 5 | C → W | `{"type":"event","event":"PLAYER_IDENTIFIED"}`, then `state` with `"playerId":"04A1B2C3","playerName":"Dana"` | Start is enabled |
+| 6 | W → C | `{"type":"command","cmd":"START","id":1}` | Facilitator clicks Start |
+| 7 | C → W | `{"type":"ack","id":1,"cmd":"START","ok":true}` | Counter becomes 124 and is saved to NVS first |
+| 8 | C → W | `state` with `"state":"RUNNING","sessionId":"S-000124","timeLeft":300,"robotX":0,"robotY":0` | Fixed maze, walls visible on the display |
+| 9 | C → W | `state` every 500 ms, plus one on each move | Dana tilts the hand module; `robotX` and `robotY` change |
+| 10 | C → W | `{"type":"event","event":"WALL_HIT"}`, then `state` with `wallHits` + 1 | |
+| 11 | W → C | `{"type":"command","cmd":"PAUSE","id":2}` | Dana needs a break |
+| 12 | C → W | `ack` ok, then `state` with `"state":"PAUSED"` | Timer frozen at e.g. 201 |
+| 13 | W → C | `{"type":"command","cmd":"RESUME","id":3}` | |
+| 14 | C → W | `ack` ok, then `state` with `"state":"WAIT_READY"` | Display: "Press the hand-module button when ready". Timer still 201 |
+| 15 | Hand module → Console | Dana presses the hand-module button, which sends `CONFIRM` over ESP-NOW | |
+| 16 | C → W | `{"type":"event","event":"PLAYER_READY"}`, then `state` with `"state":"RUNNING"` | Timer continues from 201 |
+| 17 | C → W | `state` with `"firebaseConnected":false` | The internet drops. The game carries on as normal. |
+| 18 | C → W | `{"type":"event","event":"GOAL_REACHED"}` | Robot at (4,4) |
+| 19 | C → W | `state` with `"state":"ENDED","result":"SUCCESS","resultSaved":false` | The result for `S-000124` is queued. The upload cannot succeed yet. |
+| 20 | W → C | `{"type":"command","cmd":"RESET","id":4}` | Facilitator resets before the upload finishes |
+| 21 | C → W | `ack` ok, then `state` with `"state":"IDLE","playerId":null,"sessionId":"S-000124","result":"SUCCESS","resultSaved":false` | Player cleared. The queued result is **kept**. |
+| 22 | C → W | `state` with `"firebaseConnected":true` | The internet returns. The console uploads the queued result to `/sessions/S-000124`. |
+| 23 | C → W | `{"type":"event","event":"RESULT_SAVED","sessionId":"S-000124"}`, then `state` with `"resultSaved":true` | Only after Firebase confirms the write. The result leaves the queue. |
+| 24 | Player | The next player scans a card | Back to step 5 |
+
+---
+
+## 8. WebSocket vs. Firebase
+
+| | WebSocket (local) | Firebase (cloud) |
+|---|---|---|
+| **Purpose** | Live monitoring and control during a game | Permanent storage of results |
+| **Data** | Commands, `ack`, live `state`, `event` | One final record per finished game |
+| **Lifetime** | Temporary: nothing is stored | Kept |
+| **Needs internet** | No (local network only) | Yes |
+| **Who writes** | Both sides | **The console**, once per game that reaches `ENDED` |
+| **Who reads** | Both sides | The website's results view, through the Firebase JS SDK. The browser needs internet access for this. |
+
+**Firebase record (POC)**, written under `/sessions/<sessionId>`:
+
+```json
+{
+  "sessionId": "S-000124",
+  "playerId": "04A1B2C3",
+  "playerName": "Dana",
+  "puzzle": "maze",
+  "mode": "movement",
+  "level": 1,
+  "mazeSize": 5,
+  "result": "SUCCESS",
+  "durationSec": 142,
+  "moves": 21,
+  "wallHits": 4,
+  "pauses": 1,
+  "endedAt": 1765645200000
+}
+```
+
+- `durationSec` counts active play only; paused time is not included.
+- `endedAt` is a Unix time in milliseconds, taken from NTP on the console. It is `null` if the console has not had NTP time since boot.
+
+**Unique session IDs across restarts:**
+- The console keeps a **session counter in NVS** (Preferences).
+- At each `START`, it adds 1 to the counter and **saves the new value to NVS before the game begins**. The ID is `"S-"` followed by the counter padded to 6 digits, e.g. `S-000124`.
+- After a restart the counter continues from the saved value, so an ID is never reused. A game stopped by `RESET` uses up its number, so gaps in the IDs are normal.
+- Erasing the whole flash (the Arduino IDE "Erase All Flash" option) resets the counter, so do not use that option after results have been uploaded.
+
+**Upload queue and `RESET`:**
+- When a game reaches `ENDED`, the console builds its record and puts it in an **upload queue in RAM** (up to 5 records, uploaded oldest first).
+- A record leaves the queue **only after Firebase confirms the write**. At that point the console sends `RESULT_SAVED`, and if it is the game in `sessionId`, it sets `resultSaved` to `true`.
+- If the upload fails, or `firebaseConnected` is `false`, the console retries every 5 seconds.
+- **`RESET` does not touch the queue**, so a finished result is still uploaded after `RESET`, and also after a new game starts.
+- Writing under `sessionId` means a repeated upload replaces the same record instead of creating a copy.
+- In the POC, the queue is not kept across a console restart.
+
+**Never written to Firebase:**
+- games stopped by `RESET` before `ENDED`
+- live data (robot position, tilt, timer)
+- commands: in the POC, commands go **only** over the WebSocket, and remote control through Firebase is outside the POC
