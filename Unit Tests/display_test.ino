@@ -1,48 +1,33 @@
-#include <SPI.h>
-#include <Adafruit_GFX.h>
-#include <Adafruit_ST7789.h>
+#ifndef CONSOLE_PINS_H
+#define CONSOLE_PINS_H
 
-#define TFT_CS   17
-#define TFT_DC   16
-#define TFT_RST  4
-#define TFT_SCLK 18
-#define TFT_MOSI 23
+// ILI9341 Display - SPI
+#define TFT_CS    5
+#define TFT_DC    15
+#define TFT_RST   4
+#define TFT_SCLK  18
+#define TFT_MOSI  23
+#define TFT_MISO  19
 
-Adafruit_ST7789 tft(TFT_CS, TFT_DC, TFT_RST);
+#define TFT_WIDTH   240
+#define TFT_HEIGHT  320
 
-void setup() {
-  Serial.begin(115200);
+// Touch controller (disabled)
+#define TOUCH_CS  21
 
-  SPI.begin(TFT_SCLK, -1, TFT_MOSI);
+// PN532 RFID Reader - I2C
+#define RFID_SDA     14
+#define RFID_SCL     22
+#define PN532_IRQ    33
+#define PN532_RESET  13
 
-  tft.init(240, 280);
-  tft.setRotation(0);
+// RGB LED Strip
+#define LED_PIN   27
+#define NUM_LEDS  3
 
-  uint16_t PINK = tft.color565(255, 105, 180);
-  uint16_t DARK_PINK = tft.color565(255, 20, 147);
+// MAX98357A Speaker - I2S
+#define BCLK  26
+#define LRC   25
+#define DIN   32
 
-  // White background
-  tft.fillScreen(ST77XX_WHITE);
-
-  // Pink heart
-  tft.fillCircle(80, 90, 40, PINK);
-  tft.fillCircle(160, 90, 40, PINK);
-
-  tft.fillTriangle(
-    43, 105,
-    197, 105,
-    120, 190,
-    PINK
-  );
-
-  // I LOVE YOU text
-  tft.setTextColor(DARK_PINK);
-  tft.setTextSize(3);
-  tft.setCursor(30, 220);
-  tft.print("I LOVE YOU");
-
-  Serial.println("Display Test OK!");
-}
-
-void loop() {
-}
+#endif
