@@ -12,7 +12,7 @@ It does two things:
   1. Compresses every file in Website/ with gzip and writes them as byte arrays
      into ESP32/website_data.h (stored in flash, served by web_server.h).
   2. Copies the module headers (web_server.h, website_data.h, wifi_manager.h,
-     secrets_local.h) from ESP32/ into each sketch folder that needs them,
+     ws_link.h, secrets_local.h) from ESP32/ into each sketch folder that needs them,
      because Arduino IDE only compiles headers that are inside the sketch folder.
      The copies are git-ignored. Always edit the originals in ESP32/.
 
@@ -33,8 +33,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 WEBSITE = ROOT / "Website"
 ESP32 = ROOT / "ESP32"
 OUTPUT = ESP32 / "website_data.h"
-DEFAULT_SKETCHES = ["ESP32/WebServerTest"]
-MODULE_FILES = ["web_server.h", "website_data.h", "wifi_manager.h", "secrets_local.h"]
+DEFAULT_SKETCHES = ["ESP32/WebServerTest", "ESP32/WebSocketTest"]
+MODULE_FILES = ["web_server.h", "website_data.h", "wifi_manager.h", "ws_link.h", "secrets_local.h"]
 
 MIME = {
     ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",

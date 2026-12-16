@@ -14,8 +14,9 @@
  *   8. Boot
  *
  * The Dashboard never touches the simulator. It only receives parsed protocol
- * messages from ConsoleLink and gives it commands. Moving to the real ESP32
- * means changing ConsoleLink (section 4) and setting CONFIG.SIMULATION = false.
+ * messages from ConsoleLink and gives it commands. ConsoleLink (section 4)
+ * talks either to the simulator or to the real ESP32 over WebSocket (Task 4);
+ * CONFIG.SIMULATION picks one from the page address (see CONFIG).
  *
  * PROTOCOL GAPS (protocol not changed; to agree with the team):
  *   G1. The maze layout is not sent. The website keeps its own copy
@@ -37,10 +38,23 @@
 'use strict';
 
 /* ---------- 1. CONFIG ---------- */
+/* Where the page runs decides the mode (no code change needed):
+ *   http://<console-ip>/           → real console over WebSocket (ws://<console-ip>/ws)
+ *   index.html opened as a file,
+ *   or a localhost dev server      → simulation (no ESP32 needed)
+ *   ...?sim                        → force the simulation, even on the console
+ *   ...?console=192.168.1.50       → real console at that address, from a local copy
+ *                                    of the page (test website changes without reflashing) */
+const PARAMS = new URLSearchParams(location.search);
+const CONSOLE_HOST = PARAMS.get('console') ||
+  (/^(localhost|127\.0\.0\.1|\[::1\])?$/.test(location.hostname) ? '' : location.host);
+
 const CONFIG = {
-  SIMULATION: true,          // false = talk to the real console (section 4)
+  SIMULATION: PARAMS.has('sim') || !CONSOLE_HOST,
   WS_PATH: '/ws',            // protocol §1: ws://<console-ip>/ws
   RECONNECT_MS: 3000,        // protocol §6: retry every 3 s
+  OPEN_TIMEOUT_MS: 5000,     // give up on a connection attempt that hangs
+  STALE_MS: 6000,            // no message for 3 keep-alives (§6 d: every 2 s) → link is dead
   TIME_LIMIT: 300,           // shown before the first `state`; the console's timeLimit wins
   START: { x: 0, y: 0 },     // protocol §4: robot starts at (0,0)
 
@@ -364,30 +378,73 @@ function createSimulatedConsole(maze) {
 /* ---------- 4. ConsoleLink ----------
  * The only place that knows HOW messages travel. The dashboard gets parsed
  * objects through handlers.onMessage and sends objects with link.send().
- *
- * Real ESP32 (later, with CONFIG.SIMULATION = false), the same three steps:
- *   const ws = new WebSocket('ws://' + location.hostname + CONFIG.WS_PATH);
- *   ws.onopen = opened;  ws.onmessage = (e) => receive(e.data);  ws.onclose = closed;
- *   conn = { send: (t) => ws.send(t), close: () => ws.close() };
- * Nothing else in this file has to change. */
+ * Two transports with the same three callbacks (opened / receive / closed):
+ *   - CONFIG.SIMULATION: the SimulatedConsole of section 3
+ *   - otherwise: a real WebSocket to ws://<console>/ws (protocol v1.1 §1, Task 4)
+ * Robustness on the real link:
+ *   - reconnect every 3 s after any close or error (§6)
+ *   - a connection attempt that hangs is dropped after OPEN_TIMEOUT_MS
+ *   - the console sends `state` at least every 2 s (§6 d), so silence for
+ *     STALE_MS means the link is dead (e.g. WiFi lost without a TCP close):
+ *     the page shows "Disconnected" instead of frozen data, and reconnects
+ *   - each attempt has a number; callbacks of an old socket are ignored */
 function createConsoleLink(handlers, sim) {
-  let conn = null, open = false, attempt = 0;
+  let conn = null, open = false, attempt = 0, lastRx = 0;
+  const wsUrl = 'ws://' + CONSOLE_HOST + CONFIG.WS_PATH;
 
   function connect() {
     const my = ++attempt;
-    const opened = () => { if (my !== attempt) return; open = true; handlers.onOpen(); };
+    const opened = () => { if (my !== attempt) return; open = true; lastRx = Date.now(); handlers.onOpen(); };
     const closed = () => {
       if (my !== attempt) return;
-      attempt += 1; open = false; conn = null;
+      attempt += 1; open = false;
+      if (conn) { const c = conn; conn = null; c.close(); }
       handlers.onClose();
       setTimeout(connect, CONFIG.RECONNECT_MS);        // protocol §6: retry every 3 s
     };
-    if (CONFIG.SIMULATION) {
-      conn = sim.connect({ onOpen: opened, onText: (t) => { if (my === attempt && open) receive(t); }, onClose: closed });
-    } else {
-      // Real WebSocket goes here (see comment above). Not part of the POC simulation.
-      console.warn('ConsoleLink: real WebSocket not implemented yet.');
+    const text = (t) => { if (my === attempt && open) { lastRx = Date.now(); receive(t); } };
+    conn = CONFIG.SIMULATION
+      ? sim.connect({ onOpen: opened, onText: text, onClose: closed })
+      : openWebSocket(opened, text, closed);
+  }
+
+  /* Real console. Returns { send, close } like the simulator's connection. */
+  function openWebSocket(opened, text, closed) {
+    let ws;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch (e) {                                        // e.g. malformed ?console= address
+      console.warn('ConsoleLink: cannot open', wsUrl, e);
+      setTimeout(closed, 0);
+      return null;
     }
+    const openTimer = setTimeout(() => { if (ws.readyState !== WebSocket.OPEN) closed(); }, CONFIG.OPEN_TIMEOUT_MS);
+    ws.onopen = () => { clearTimeout(openTimer); opened(); };
+    ws.onmessage = (e) => { if (typeof e.data === 'string') text(e.data); };
+    ws.onerror = () => { /* always followed by onclose */ };
+    ws.onclose = () => { clearTimeout(openTimer); closed(); };
+    return {
+      send(t) { if (ws.readyState !== WebSocket.OPEN) return false; ws.send(t); return true; },
+      close() {
+        clearTimeout(openTimer);
+        ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+        try { ws.close(); } catch (e) { /* already closed */ }
+      }
+    };
+  }
+
+  /* Dead-link watchdog (real console only). */
+  if (!CONFIG.SIMULATION) {
+    setInterval(() => {
+      if (open && Date.now() - lastRx > CONFIG.STALE_MS) {
+        console.warn('ConsoleLink: no message for', CONFIG.STALE_MS, 'ms, reconnecting');
+        if (conn) { const c = conn; conn = null; c.close(); }
+        attempt += 1; open = false;
+        handlers.onClose();
+        setTimeout(connect, 0);
+      }
+    }, 1000);
+    console.info('ConsoleLink: real console at', wsUrl);
   }
 
   function receive(text) {
@@ -398,7 +455,7 @@ function createConsoleLink(handlers, sim) {
 
   connect();
   return {
-    send(obj) { if (!open || !conn) return false; conn.send(JSON.stringify(obj)); return true; },
+    send(obj) { if (!open || !conn) return false; return conn.send(JSON.stringify(obj)) !== false; },
     isOpen: () => open
   };
 }
