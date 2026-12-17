@@ -33,7 +33,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 WEBSITE = ROOT / "Website"
 ESP32 = ROOT / "ESP32"
 OUTPUT = ESP32 / "website_data.h"
-DEFAULT_SKETCHES = ["ESP32/WebServerTest", "ESP32/WebSocketTest", "ESP32/FirebaseTest", "ESP32/GameResultTest"]
+DEFAULT_SKETCHES = ["ESP32/WebServerTest", "ESP32/WebSocketTest", "ESP32/FirebaseTest", "ESP32/GameResultTest", "ESP32/ConsoleTest"]
 MODULE_FILES = ["web_server.h", "website_data.h", "wifi_manager.h", "ws_link.h", "firebase_link.h", "game_results.h", "secrets_local.h"]
 
 MIME = {

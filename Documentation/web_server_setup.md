@@ -240,3 +240,26 @@ game.resultSaved = SaveStatus::PENDING;
 `Documentation/firebase_rules.json`: only the console's test user may read and write `/sessions/<id>`; the id must
 be `S-` + 6 digits and a record must have the §8 fields with `result` SUCCESS or TIMEOUT (`S-000000` stays free for
 the Task 5 test). The website's read access is added in Task 7.
+
+## Task 7 · Page and cloud together on the console
+
+`ESP32/ConsoleTest/ConsoleTest.ino` is the Task 4 console stand-in with **real** Firebase: the dashboard over
+WebSocket and the results saved with `game_results.h`, on one board. `firebaseConnected`, `resultSaved` and
+`RESULT_SAVED` now come from Firebase, not from a pretend upload. Test session IDs start at `S-800001`.
+
+The board and the browser must be on the same network (for example `TP-Link_Extender`, the 2.4 GHz network of
+the extender whose 5 GHz network the Mac uses).
+
+### Test run (2026-12-17, passed)
+
+1. Open `http://<console-ip>/` in Chrome → console row **Connected**.
+2. Serial `c` → the page shows Dana without a refresh; Start becomes enabled.
+3. **Start** on the page → RUNNING, timer counts down.
+4. Serial `w` (wall), `s d d w` → page: robot (2,0), 4 moves, 1 wall hit, live.
+5. **Pause**, then **Resume** on the page → WAIT_READY; serial `b` → RUNNING again.
+6. Serial `d d s a s d s s` → robot reaches (4,4) → end dialog, ENDED, SUCCESS.
+7. Board: `S-800001 SAVED: write confirmed and read-back matched`; page: **Saved to Firebase**.
+8. Firebase `/sessions/S-800001` = page: Dana, SUCCESS, 48 s (300 − 252), 12 moves, 1 wall hit, 1 pause.
+9. **Reset** → player cleared, the result stays shown as saved.
+
+Note: Claude's built-in browser blocks the dashboard's WebSocket to a local address; use a normal browser.
