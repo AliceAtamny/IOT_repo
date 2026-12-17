@@ -4,6 +4,7 @@ ESP32/secrets_local.h
 ESP32/WebServerTest/*.h
 ESP32/WebSocketTest/*.h
 ESP32/FirebaseTest/*.h
+ESP32/GameResultTest/*.h
 # macOS
 .DS_Store
 

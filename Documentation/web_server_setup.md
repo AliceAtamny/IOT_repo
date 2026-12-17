@@ -1,4 +1,4 @@
-# ESP32 web server, WebSocket and Firebase (Tasks 3–5) · setup and integration
+# ESP32 web server, WebSocket, Firebase and results (Tasks 3–6) · setup and integration
 
 Owner: Alice · Group 6 · Implements protocol v1.1 §1: the console serves the dashboard at `http://<console-ip>/` on port 80.
 
@@ -20,6 +20,9 @@ Owner: Alice · Group 6 · Implements protocol v1.1 §1: the console serves the 
 | `ESP32/secrets_local.example.h` | Template for `secrets_local.h` (WiFi + Firebase), placeholders only | Yes |
 | `ESP32/FirebaseTest/FirebaseTest.ino` | Test sketch for Task 5: sign in, write/read/delete a test record under `/sessions` | Yes |
 | `ESP32/FirebaseTest/*.h` | Copies made by the script (git-ignored) | **No** |
+| `ESP32/game_results.h` | Task 6: game record (§8), upload queue, write + read-back check | Yes (Alice) |
+| `ESP32/GameResultTest/GameResultTest.ino` | Test sketch for Task 6: simulated game ends saved to `/sessions` | Yes |
+| `ESP32/GameResultTest/*.h` | Copies made by the script (git-ignored) | **No** |
 
 ## One-time setup (Arduino IDE)
 
@@ -174,3 +177,66 @@ signed-in user write `/sessions`, and the website must be able to read it (Task 
 //           game.firebaseConnected = firebaseConnected();   // send a state when it changes
 // at ENDED: firebaseSetJson(firebaseSessionPath(game.sessionId), recordJson, onSaved);
 ```
+
+## Task 6 · Saving the game result (instead of the test value)
+
+`game_results.h` saves one record per finished game at `/sessions/<sessionId>`, in the protocol §8 format:
+
+```json
+{ "sessionId": "S-000124", "playerId": "04A1B2C3", "playerName": "Dana",
+  "puzzle": "maze", "mode": "movement", "level": 1, "mazeSize": 5,
+  "result": "SUCCESS", "durationSec": 142, "moves": 21, "wallHits": 4, "pauses": 1,
+  "endedAt": 1765645200000 }
+```
+
+- **Player** = `playerId` + `playerName`, **duration** = `durationSec` (active play only), **steps** = `moves`,
+  **success** = `result` (`SUCCESS` or `TIMEOUT`).
+- A record counts as saved only when Firebase **confirmed the write** and the **read-back matched every field**.
+  Then `onSaved(sessionId)` runs: the game sets `resultSaved = true` and sends `RESULT_SAVED`.
+- Upload queue in RAM, 5 records, oldest first. Offline, refused, timed out or different read-back → the record
+  stays and is retried every 5 s. The same `sessionId` again replaces the queued copy; writing the same path again
+  replaces the record in Firebase, so there are never copies.
+- `RESET` and a new `START` do not touch the queue (protocol §8). A full queue refuses the new record and says so.
+- `endedAt` is `null` when the clock was never set. Firebase does not store `null`, so the key is then absent.
+
+### Test on a board
+
+`ESP32/GameResultTest/GameResultTest.ino` simulates the end of a game from the Serial Monitor:
+`g` SUCCESS, `t` TIMEOUT, `b` three games at once, `d` the same game twice, `i` status, `x` delete this boot's
+test records. Test IDs start at `S-900001` (NVS counter), far from real games.
+
+Pass: for each game `[RESULTS] S-9xxxxx SAVED: write confirmed and read-back matched`, then `[TEST] RESULT_SAVED`,
+and the same values under `/sessions` in the Firebase console. With the hotspot off, `g` keeps the result queued;
+it is saved by itself once the network is back.
+
+### In the console firmware (Nour)
+
+```cpp
+#include "firebase_link.h"
+#include "game_results.h"
+
+void onResultSaved(const char *id) {
+  if (!strcmp(id, game.sessionId)) game.resultSaved = SaveStatus::SAVED;
+  wsSendEvent("RESULT_SAVED", "sessionId", id);
+  wsSendState(game);
+}
+// setup(): startFirebase(); resultsOnSaved(onResultSaved);
+// loop():  firebaseLoop(); resultsLoop();
+// at ENDED:
+GameRecord r;
+strlcpy(r.sessionId, game.sessionId, sizeof(r.sessionId));
+strlcpy(r.playerId, game.playerId, sizeof(r.playerId));
+strlcpy(r.playerName, game.playerName, sizeof(r.playerName));
+r.success = (game.result == GameResult::SUCCESS);
+r.durationSec = activeSeconds;   r.moves = game.moves;
+r.wallHits = game.wallHits;      r.pauses = pauses;
+r.endedAt = firebaseEpochMs();
+resultsEnqueue(r);
+game.resultSaved = SaveStatus::PENDING;
+```
+
+### Database rules
+
+`Documentation/firebase_rules.json`: only the console's test user may read and write `/sessions/<id>`; the id must
+be `S-` + 6 digits and a record must have the §8 fields with `result` SUCCESS or TIMEOUT (`S-000000` stays free for
+the Task 5 test). The website's read access is added in Task 7.

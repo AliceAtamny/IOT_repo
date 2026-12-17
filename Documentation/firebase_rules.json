@@ -7,9 +7,10 @@
       }
     },
     "sessions": {
-      "S-000000": {
+      "$sessionId": {
         ".read": "auth != null && auth.uid === 'MI2oS1z6ZuZzELFnmX0GOK2eeBy1'",
-        ".write": "auth != null && auth.uid === 'MI2oS1z6ZuZzELFnmX0GOK2eeBy1'"
+        ".write": "auth != null && auth.uid === 'MI2oS1z6ZuZzELFnmX0GOK2eeBy1' && $sessionId.matches(/^S-[0-9]{6}$/)",
+        ".validate": "$sessionId === 'S-000000' || (newData.hasChildren(['sessionId', 'playerId', 'playerName', 'result', 'durationSec', 'moves', 'wallHits', 'pauses']) && newData.child('sessionId').val() === $sessionId && (newData.child('result').val() === 'SUCCESS' || newData.child('result').val() === 'TIMEOUT'))"
       }
     }
   }

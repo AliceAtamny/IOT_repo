@@ -189,7 +189,6 @@ inline void firebaseLoop() {
   using namespace firebase_link_detail;
   State &s = state();
   if (!s.started) return;
-  const uint32_t now = millis();
 
   switch (s.phase) {
     case Phase::WAIT_WIFI:
@@ -227,15 +226,15 @@ inline void firebaseLoop() {
     Serial.printf("[FIREBASE] signed in (uid %s). Results go to %s/<sessionId>\n",
                   app().getUid().c_str(), FIREBASE_SESSIONS_ROOT);
   } else if (s.phase == Phase::SIGNING_IN && !s.authTimeoutReported && millis() - s.phaseSince > AUTH_TIMEOUT_MS) {
-    // millis(), not `now`: setPhase(SIGNING_IN) above may have run after `now` was read
+    // millis() each time: setPhase(SIGNING_IN) above may have run a moment ago
     s.authTimeoutReported = true;
     Serial.println("[FIREBASE] SIGN-IN NOT READY: check the API key, the user's email/password and the Email/Password provider.");
   } else if (s.phase == Phase::READY && !app().ready()) {
     setPhase(Phase::SIGNING_IN);                  // token being refreshed, or lost
   }
 
-  // Fresh millis(): a callback inside app().loop() may have started a new request
-  // after `now` was read, and now - requestSince would then wrap around.
+  // Fresh millis(): a callback inside app().loop() may have just started a new
+  // request; an older time value would make millis() - requestSince wrap around.
   if (s.busy && millis() - s.requestSince > REQUEST_TIMEOUT_MS) {
     Serial.println("[FIREBASE] request timed out");
     finishRequest(false, "timeout");
