@@ -1,4 +1,4 @@
-# ESP32 web server + WebSocket (Tasks 3–4) · setup and integration
+# ESP32 web server, WebSocket and Firebase (Tasks 3–5) · setup and integration
 
 Owner: Alice · Group 6 · Implements protocol v1.1 §1: the console serves the dashboard at `http://<console-ip>/` on port 80.
 
@@ -16,13 +16,17 @@ Owner: Alice · Group 6 · Implements protocol v1.1 §1: the console serves the 
 | `ESP32/ws_link.h` | WebSocket module (Task 4): `ws://<console-ip>/ws`, `ConsoleState`, commands queue, ack/state/event | Yes (Alice) |
 | `ESP32/WebSocketTest/WebSocketTest.ino` | Test sketch for Task 4: a stand-in game driven from the Serial Monitor | Yes |
 | `ESP32/WebSocketTest/*.h` | Copies made by the script (git-ignored) | **No** |
+| `ESP32/firebase_link.h` | Firebase module (Task 5): sign-in from the unit test, `/sessions/<sessionId>`, async set/get/remove | Yes (Alice) |
+| `ESP32/secrets_local.example.h` | Template for `secrets_local.h` (WiFi + Firebase), placeholders only | Yes |
+| `ESP32/FirebaseTest/FirebaseTest.ino` | Test sketch for Task 5: sign in, write/read/delete a test record under `/sessions` | Yes |
+| `ESP32/FirebaseTest/*.h` | Copies made by the script (git-ignored) | **No** |
 
 ## One-time setup (Arduino IDE)
 
 1. Boards Manager: **esp32 by Espressif Systems** (3.x). Board: **ESP32 Dev Module**.
-2. Library Manager: install **ESP Async WebServer** by ESP32Async, **Async TCP** by ESP32Async and **ArduinoJson** by Benoit Blanchon (7.x).
+2. Library Manager: install **ESP Async WebServer** by ESP32Async, **Async TCP** by ESP32Async and **ArduinoJson** by Benoit Blanchon (7.x) and **FirebaseClient** by Mobizt (2.x).
    Remove any old copy of `ESPAsyncWebServer` or `AsyncTCP` by me-no-dev from `~/Documents/Arduino/libraries`.
-3. `ESP32/secrets_local.h` must exist with `WIFI_SSID` and `WIFI_PASSWORD` (never commit it).
+3. `ESP32/secrets_local.h` must exist with `WIFI_SSID`, `WIFI_PASSWORD` and the four `FIREBASE_*` values. Copy `ESP32/secrets_local.example.h` to start. Never commit it.
 
 ## Every time the website changes
 
@@ -128,3 +132,45 @@ Rules:
 - The ack goes to the browser that sent the command; `state` and `event` go to all browsers.
 - `WebSocketTest.ino` is a full reference for the state machine (§4), RESET keeping the last result, and the upload queue.
 - The maze in the firmware must match `CONFIG.MAZE` in `Website/script.js` (gap G1). The test sketch uses the same drawing.
+
+## Task 5 · Firebase (results in the cloud)
+
+`firebase_link.h` takes the sign-in of `Unit Tests/firebase_test.ino` (FirebaseClient, email/password test user,
+Google root certificates, NTP clock) and makes it fit the console:
+
+- **Credentials** come from `secrets_local.h`, never from the code.
+- **Nothing blocks `loop()`.** WiFi, clock, sign-in and each request move forward inside `firebaseLoop()`.
+  Requests are async and one at a time; the callback gets `ok = true` only when Firebase confirmed it:
+  an error fails the request, a payload from Firebase confirms it (SET returns the data, DELETE returns `null`),
+  and FirebaseClient's debug/event messages are ignored. Each request has its own uid (`fb_req_1`, `fb_req_2`, …),
+  so a late answer to a request that already timed out (20 s) can never finish a newer one.
+- **One place for results** (protocol §8): `firebaseSessionPath("S-000124")` → `/sessions/S-000124`.
+  An id that is not `S-` + 6 digits gives `""`, and nothing is written. Writing the same id again replaces the record.
+- `firebaseConnected()` is the protocol's `firebaseConnected` field: WiFi up, signed in, last request succeeded.
+- `firebaseEpochMs()` gives the NTP time for `endedAt` (0 when the clock is not set).
+
+### Test on a board
+
+1. `python3 tools/build_website.py`, then compile and upload `ESP32/FirebaseTest/FirebaseTest.ino`
+   (needs FirebaseClient 2.x and ArduinoJson 7.x).
+2. The Serial Monitor shows: clock synchronized → signed in → `SET /sessions/S-000000` → WRITE OK → READ OK →
+   CHECK OK → REMOVE OK → **TEST PASS**. `S-000000` is reserved for tests; real games start at `S-000001`.
+   - The read-back is parsed with ArduinoJson and every field must match exactly: `sessionId`, `test = true`,
+     `value = 123` (an integer, so `1234` or `"123"` fail) and `writtenAt` (absent when the clock was not set,
+     because Firebase does not store `null`).
+   - TEST PASS is printed only when the check **and** the delete both succeeded. If the delete fails, the test
+     fails and says to remove `/sessions/S-000000` by hand in the Firebase console.
+3. Turn the hotspot off and on: `firebaseConnected` goes false, then true again, without a reset. Send `r` to rerun.
+
+If the write says *Permission denied*, the database rules only allow the unit-test path. The rules must let the
+signed-in user write `/sessions`, and the website must be able to read it (Task 6/7).
+
+### Using it in the console (Nour, Task 6)
+
+```cpp
+#include "firebase_link.h"
+// setup():  startFirebase();      after connectToWiFi()
+// loop():   firebaseLoop();
+//           game.firebaseConnected = firebaseConnected();   // send a state when it changes
+// at ENDED: firebaseSetJson(firebaseSessionPath(game.sessionId), recordJson, onSaved);
+```

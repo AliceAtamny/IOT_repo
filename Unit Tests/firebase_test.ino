@@ -13,11 +13,11 @@
 #include <time.h>
 
 // EDIT ONLY THESE FIVE VALUES. Keep the quotation marks.
-#define WIFI_SSID     "CPU"
-#define WIFI_PASSWORD "MTmt123456"
-#define API_KEY       "AIzaSyBhxwD1pcNrJVVPHFolfwrbl6Mi1SCLU7s"
-#define USER_EMAIL    "a.f.e1.warezmi.123@gmail.com"
-#define USER_PASSWORD "escape123"
+#define WIFI_SSID     "YOUR_WIFI_NAME"
+#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+#define API_KEY       "YOUR_WEB_API_KEY"
+#define USER_EMAIL    "YOUR_TEST_USER_EMAIL"
+#define USER_PASSWORD "YOUR_TEST_USER_PASSWORD"
 
 #define DATABASE_URL "https://escaperoomgroup6-default-rtdb.europe-west1.firebasedatabase.app"
 

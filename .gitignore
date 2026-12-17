@@ -3,6 +3,7 @@ ESP32/secrets_local.h
 # Copies made by tools/build_website.py (edit the originals in ESP32/)
 ESP32/WebServerTest/*.h
 ESP32/WebSocketTest/*.h
+ESP32/FirebaseTest/*.h
 # macOS
 .DS_Store
 

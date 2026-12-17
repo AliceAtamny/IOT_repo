@@ -1,0 +1,16 @@
+{
+  "rules": {
+    "unit_tests": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+    "sessions": {
+      "S-000000": {
+        ".read": "auth != null && auth.uid === 'MI2oS1z6ZuZzELFnmX0GOK2eeBy1'",
+        ".write": "auth != null && auth.uid === 'MI2oS1z6ZuZzELFnmX0GOK2eeBy1'"
+      }
+    }
+  }
+}
