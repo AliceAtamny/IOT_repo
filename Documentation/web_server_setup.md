@@ -263,3 +263,31 @@ the extender whose 5 GHz network the Mac uses).
 9. **Reset** → player cleared, the result stays shown as saved.
 
 Note: Claude's built-in browser blocks the dashboard's WebSocket to a local address; use a normal browser.
+
+## Task 8 · Merged console firmware (website + cloud in Nour's code)
+
+`ESP32/EscapeBoxConsole/EscapeBoxConsole.ino` is the console firmware: Nour's display and card reader
+(`Unit Tests/tft_nfc_integration_test.ino`, `ESP32/console_pins.h`) + the website, WebSocket, Firebase and
+results modules + the tested game logic of `ConsoleTest`. Compiled and run on 2026-12-17: it boots without the
+display and reader too (reports `NFC missing`, keeps the website and cloud running). Full game test on 2026-12-18
+(Task 7 steps, from Chrome): S-000001 saved, page = Firebase (Dana, SUCCESS, 30 s, 12 moves, 1 wall hit, 1 pause).
+Once, right after an upload, the board stopped answering just after the Firebase sign-in; a reset fixed it and it
+did not happen again. If it happens on the console, press EN and keep the Serial log.
+
+Changes to Nour's code while merging:
+- PN532 read every 0.3 s with a 60 ms timeout and only in IDLE (her test waited 500 ms and had `delay(3000)`,
+  which would freeze the website and the game).
+- UID as uppercase hex without spaces (`04A1B2C3`), as the protocol and the card list need.
+- Missing reader = warning on Serial and screen, not an endless stop.
+- Adafruit PN532 library (Library Manager) instead of Seeed's, matching `console_pins.h` (IRQ/RESET -1).
+
+**Open points for Nour (TODO in the code):**
+1. PN532 pins: `console_pins.h` says SDA 14 / SCL 13, her Dec 16 test uses 25 / 26 (also the amplifier's pins).
+   The sketch follows the test; fix whichever is wrong.
+2. Real card UIDs in `CARDS` (an unknown card prints its UID on Serial and on the screen).
+3. Maze drawing, LEDs and sound; Jawad's ESP-NOW receiver calls `tilt()` / `pressButton()`.
+4. **Flash is 96 % full** (1,264,225 of 1,310,720 bytes). Before adding more, set
+   **Tools → Partition Scheme → "Huge APP (3MB No OTA/1MB SPIFFS)"** (no SPIFFS/OTA is used).
+
+Libraries: ESP Async WebServer, Async TCP, ArduinoJson 7, FirebaseClient 2, Adafruit ILI9341, Adafruit GFX,
+Adafruit PN532. Credentials stay in `ESP32/secrets_local.h` (git-ignored, copied by `tools/build_website.py`).

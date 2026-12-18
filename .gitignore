@@ -6,6 +6,7 @@ ESP32/WebSocketTest/*.h
 ESP32/FirebaseTest/*.h
 ESP32/GameResultTest/*.h
 ESP32/ConsoleTest/*.h
+ESP32/EscapeBoxConsole/*.h
 # macOS
 .DS_Store
 
