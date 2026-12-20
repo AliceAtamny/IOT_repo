@@ -42,7 +42,7 @@ The website team and the console team use this document as the shared contract, 
 **POC scope (simplified from the full design in the User Stories):**
 - **Puzzle:** the maze puzzle only, in Movement Only mode at level 1.
 - **Maze:** one **fixed, solvable 5 × 5 maze**, hard-coded on the console. Walls are visible on the console display. The start is at (0,0) and the goal at (4,4).
-- **Players:** identified with the PN532. The list of known cards (card UID → name) is fixed in the console code.
+- **Players:** identified with the PN532. The [player directory](player_management.md) resolves cards to permanent IDs. Legacy examples with UID-based IDs describe the test sketches.
 - **Out of scope:**
   - random maze generation
   - calibration, hints and level changes
@@ -80,11 +80,11 @@ The `state` message carries these fields (see §5 for the full message).
 | Field | Type | Description | Possible values | Example |
 |---|---|---|---|---|
 | `state` | string | Current game state | `IDLE`, `RUNNING`, `PAUSED`, `WAIT_READY`, `ENDED` | `"RUNNING"` |
-| `playerId` | string or null | UID of the identified RFID card, in uppercase hex | `null` until a known card is scanned; cleared by `RESET` | `"04A1B2C3"` |
-| `playerName` | string or null | Name linked to that card in the console's fixed list | `null` when `playerId` is `null` | `"Dana"` |
+| `playerId` | string or null | Permanent profile ID independent of the card | `null` until a known card is scanned; cleared by `RESET` | `"P-1234567890ABCDEF1234"` |
+| `playerName` | string or null | Name captured at identification | `null` when `playerId` is `null` | `"Dana"` |
 | `sessionId` | string or null | ID of the current game, or, in `IDLE`, of the last game that reached `ENDED`. Also used as the Firebase key. | `null` if no game has ended since boot | `"S-000124"` |
 | `timeLeft` | int (seconds) | Remaining game time. Frozen in `PAUSED` and `WAIT_READY`. | 0 … `timeLimit` | `173` |
-| `timeLimit` | int (seconds) | Total game time | fixed for the POC: `300` | `300` |
+| `timeLimit` | int (seconds) | Total game time | profile preset of 300, 240 or 180 | `300` |
 | `mazeSize` | int | Maze width and height in cells | `5` | `5` |
 | `robotX` | int | Robot column (0 = left) | 0 … 4 | `2` |
 | `robotY` | int | Robot row (0 = top) | 0 … 4 | `1` |
@@ -199,7 +199,7 @@ For `BAD_JSON` the console cannot read the `id` or `cmd`, so it sends `"id": -1`
 {
   "type": "state",
   "state": "RUNNING",
-  "playerId": "04A1B2C3",
+  "playerId": "P-1234567890ABCDEF1234",
   "playerName": "Dana",
   "sessionId": "S-000124",
   "timeLeft": 173,
@@ -282,7 +282,7 @@ In this example the internet drops near the end of the game, to show that a resu
 | 2 | Browser | Opens `http://192.168.1.50/` | The console serves the website, which connects to `ws://192.168.1.50/ws` |
 | 3 | C → W | `{"type":"state","state":"IDLE","playerId":null,"playerName":null,"sessionId":null,"firebaseConnected":true,"result":null,"resultSaved":null,...}` | Start is disabled: no player yet |
 | 4 | Player | Holds an RFID card near the PN532 | |
-| 5 | C → W | `{"type":"event","event":"PLAYER_IDENTIFIED"}`, then `state` with `"playerId":"04A1B2C3","playerName":"Dana"` | Start is enabled |
+| 5 | C → W | `{"type":"event","event":"PLAYER_IDENTIFIED"}`, then `state` with `"playerId":"P-1234567890ABCDEF1234","playerName":"Dana"` | Start is enabled |
 | 6 | W → C | `{"type":"command","cmd":"START","id":1}` | Facilitator clicks Start |
 | 7 | C → W | `{"type":"ack","id":1,"cmd":"START","ok":true}` | Counter becomes 124 and is saved to NVS first |
 | 8 | C → W | `state` with `"state":"RUNNING","sessionId":"S-000124","timeLeft":300,"robotX":0,"robotY":0` | Fixed maze, walls visible on the display |
@@ -321,7 +321,7 @@ In this example the internet drops near the end of the game, to show that a resu
 ```json
 {
   "sessionId": "S-000124",
-  "playerId": "04A1B2C3",
+  "playerId": "P-1234567890ABCDEF1234",
   "playerName": "Dana",
   "puzzle": "maze",
   "mode": "movement",

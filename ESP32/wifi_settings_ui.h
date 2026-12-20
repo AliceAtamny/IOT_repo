@@ -26,6 +26,7 @@
 #include "ui_theme.h"
 #include "touch_xpt2046.h"
 #include "tft_keyboard.h"
+#include "player_admin.h"
 #include "wifi_manager.h"
 #include "admin_auth.h"
 
@@ -107,7 +108,7 @@ class WifiSettingsUi {
   }
 
  private:
-  enum class Screen : uint8_t { CALIBRATE, PIN, MENU, LIST, KEY_SSID, KEY_PASS, CONNECTING, RESULT, FORGET, HOTSPOT, QR };
+  enum class Screen : uint8_t { PLAYERS, PLAYER_NAME, CALIBRATE, PIN, MENU, LIST, KEY_SSID, KEY_PASS, CONNECTING, RESULT, FORGET, HOTSPOT, QR };
   enum Btn : uint8_t { B_NONE = 0, B_SCAN, B_HIDDEN, B_HOTSPOT, B_QR, B_FORGET, B_EXIT, B_BACK, B_RESCAN, B_UP, B_DOWN,
                        B_CANCEL, B_OK, B_RETRY, B_CONFIRM, B_STOP_AP, B_CAL, B_ROW0 = 100 };
   struct Button { ui::Rect r; const char *label; uint8_t size; uint16_t accent; uint8_t id; bool enabled; };
@@ -118,7 +119,7 @@ class WifiSettingsUi {
   bool active_ = false, physical_ = false, closeRequested_ = false, waitRelease_ = false;
   Screen screen_ = Screen::MENU, afterCal_ = Screen::PIN;
   TftKeyboard kb_;
-  Button btns_[10]; uint8_t nBtns_ = 0; int pressedBtn_ = -1;
+  Button btns_[11]; uint8_t nBtns_ = 0; int pressedBtn_ = -1;
   // touch events
   uint32_t lastPoll_ = 0, lastTick_ = 0, lastTouchMs_ = 0, holdSince_ = 0;
   bool down_ = false; uint8_t downCnt_ = 0, upCnt_ = 0; int16_t tx_ = 0, ty_ = 0;
@@ -133,7 +134,10 @@ class WifiSettingsUi {
 
   Adafruit_GFX &g() { return *tft_; }
 
+  #include "player_touch.inc.h"
+
   void close() {
+    cancelPlayerScan(); playerPin_=false;
     active_ = false; closeRequested_ = false; kb_.wipe();
     tft_->setRotation(portrait_);
     Serial.println("[SETUP] settings closed");
@@ -171,11 +175,11 @@ class WifiSettingsUi {
     paintBtn(b, false);
     if (btns_[b].enabled && btns_[b].r.contains(x, y)) onButton(btns_[b].id);
   }
-  bool isKeyboard() const { return screen_ == Screen::PIN || screen_ == Screen::KEY_SSID || screen_ == Screen::KEY_PASS; }
+  bool isKeyboard() const { return screen_ == Screen::PLAYER_NAME || screen_ == Screen::PIN || screen_ == Screen::KEY_SSID || screen_ == Screen::KEY_PASS; }
 
   int findBtn(int16_t x, int16_t y) { for (int i = 0; i < nBtns_; i++) if (btns_[i].r.contains(x, y)) return i; return -1; }
   void addBtn(ui::Rect r, const char *label, uint8_t id, uint16_t accent = ui::CYAN, uint8_t size = 2, bool enabled = true) {
-    if (nBtns_ < 10) btns_[nBtns_++] = {r, label, size, accent, id, enabled};
+    if (nBtns_ < 11) btns_[nBtns_++] = {r, label, size, accent, id, enabled};
   }
   void paintBtn(int i, bool pressed) {
     const Button &b = btns_[i];
@@ -199,6 +203,8 @@ class WifiSettingsUi {
   void go(Screen s) {
     screen_ = s; nBtns_ = 0; pressedBtn_ = -1; statusHash_ = 0;
     switch (s) {
+      case Screen::PLAYERS: drawPlayers(); break;
+      case Screen::PLAYER_NAME: kb_.open(g(),"Player name (1-18)",18,false,draft_.name); break;
       case Screen::CALIBRATE: calStep_ = 0; drawCalibration(); break;
       case Screen::PIN: openPin("Admin PIN"); break;
       case Screen::MENU: drawMenu(); break;
@@ -229,11 +235,18 @@ class WifiSettingsUi {
 
   void keyboardResult(TftKeyboard::Result r) {
     if (r == TftKeyboard::Result::NONE) return;
+    if (screen_ == Screen::PLAYER_NAME) {
+      if (r == TftKeyboard::Result::CANCEL) { kb_.wipe(); go(Screen::PLAYERS); return; }
+      if (!players::validName(kb_.text())) { kb_.open(g(),"Use letters or numbers",18,false,""); return; }
+      strcpy(draft_.name,kb_.text()); kb_.wipe();
+      if (!*draft_.id) playerAction(P_SCAN); else go(Screen::PLAYERS);
+      return;
+    }
     if (screen_ == Screen::PIN) {
       if (r == TftKeyboard::Result::CANCEL) { kb_.wipe(); closeRequested_ = true; return; }
       const bool ok = adminCheckPin(kb_.text());
       kb_.wipe();
-      if (ok) { go(Screen::MENU); return; }
+      if (ok) { if (playerPin_) { playerPin_=false; selectPlayer(0); } else go(Screen::MENU); return; }
       char t[40];
       if (adminLockedSeconds()) snprintf(t, sizeof(t), "Locked: wait %lu s", (unsigned long)adminLockedSeconds());
       else snprintf(t, sizeof(t), "Wrong PIN (%u tries left)", adminTriesLeft());
@@ -266,6 +279,8 @@ class WifiSettingsUi {
   }
 
   void onButton(uint8_t id) {
+    if (id>=P_OPEN && id<=P_CLOUD) { playerAction(id); return; }
+    if (screen_==Screen::PLAYERS) cancelPlayerScan();
     switch (id) {
       case B_SCAN: case B_RESCAN: wifiRequestScan(); scanAskedMs_ = millis(); scanWaiting_ = true; scroll_ = 0; go(Screen::LIST); break;
       case B_HIDDEN: ssid_[0] = 0; nNets_ = 0; go(Screen::KEY_SSID); break;
@@ -297,6 +312,11 @@ class WifiSettingsUi {
   void tick() {
     WifiStatus st; wifiGetStatus(st);
     switch (screen_) {
+      case Screen::PLAYERS:
+        if (!down_ && (drawnToken_!=players::generation || drawnHint_!=(draft_.token ? players::scanText() : players::summary()))) {
+          notice_=""; go(Screen::PLAYERS);
+        }
+        break;
       case Screen::MENU: {
         const uint32_t h = (uint32_t)st.state * 31 + st.rssi / 4 + (uint32_t)st.lastError * 7 + st.apActive * 3 + st.quiet * 5 +
                            (uint32_t)st.ip[3] * 17 + st.ip[2] * 19 + st.channel * 11 + (st.retryInMs / 1000) * 13;
@@ -338,7 +358,8 @@ class WifiSettingsUi {
   }
 
   void drawMenu() {
-    header("Wi-Fi settings");
+    header("Settings");
+    addBtn({156,3,94,22},"Players",P_OPEN,ui::GREEN,1);
     addBtn({256, 3, 60, 22}, "Touch", B_CAL, ui::VIOLET, 1);
     const int16_t y0 = 120, h = 36, w = 154;
     addBtn({4, y0, w, h}, "Networks", B_SCAN);

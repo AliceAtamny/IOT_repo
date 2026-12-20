@@ -6,6 +6,39 @@
         ".write": "auth != null && auth.uid === $uid"
       }
     },
+    "playerDirectory": {
+      ".read": "auth != null && auth.uid === 'MI2oS1z6ZuZzELFnmX0GOK2eeBy1'",
+      ".write": "auth != null && auth.uid === 'MI2oS1z6ZuZzELFnmX0GOK2eeBy1' && newData.exists() && ((!data.exists() && newData.child('revision').val() === 1) || (data.exists() && newData.child('revision').val() === data.child('revision').val() + 1))",
+      ".validate": "newData.hasChildren(['revision'])",
+      "revision": {
+        ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 4294967295"
+      },
+      "profiles": {
+        "$id": {
+          ".validate": "$id.matches(/^P-[0-9A-F]{20}$/) && newData.hasChildren(['name','active','difficulty'])",
+          "name": {
+            ".validate": "newData.isString() && newData.val().matches(/^[a-zA-Z0-9 ._'-]{1,18}$/) && newData.val().matches(/.*[a-zA-Z0-9].*/) && !newData.val().matches(/^ .*/) && !newData.val().matches(/.* $/)"
+          },
+          "active": {
+            ".validate": "newData.isBoolean()"
+          },
+          "difficulty": {
+            ".validate": "newData.val() === 1 || newData.val() === 2 || newData.val() === 3"
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      },
+      "cards": {
+        "$card": {
+          ".validate": "$card.matches(/^[0-9A-F]{8}([0-9A-F]{6})?$/) && newData.isString() && newData.val().matches(/^P-[0-9A-F]{20}$/) && newData.parent().parent().child('profiles').child(newData.val()).exists()"
+        }
+      },
+      "$other": {
+        ".validate": false
+      }
+    },
     "sessions": {
       "$sessionId": {
         ".read": "auth != null && auth.uid === 'MI2oS1z6ZuZzELFnmX0GOK2eeBy1'",

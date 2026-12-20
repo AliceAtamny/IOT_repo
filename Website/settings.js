@@ -38,7 +38,103 @@
     return false;
   }
 
+  // Keep the selected revision until explicitly reloaded. Other admins may edit concurrently.
+  let directory, scanToken = 0, checking = false, playerTimer, session = 0;
+  const action = key => document.querySelector('[data-player="' + key + '"]');
+  const current = () => directory?.players.find(p => p.id === $('profile').value);
+  const feedback = (msg, tone) => setMsg($('playerMsg'), msg, tone);
+  function renderPlayer() {
+    const p = current();
+    $('profileName').value = p?.name || '';
+    $('difficulty').value = p?.level || 1;
+    $('cardState').textContent = p ? p.id + (p.assigned ? ' · Card assigned' : ' · No card')
+      : 'Enter a name, select Scan card, tap the reader and confirm.';
+    action('scan').textContent = p?.assigned ? 'Replace card' : 'Scan card';
+    action('toggle').textContent = p?.active ? 'Deactivate' : 'Activate';
+    for (const key of ['toggle','delete','revoke']) action(key).hidden = !p || (key === 'revoke' && !p.assigned);
+    for (const key of ['local','cloud']) action(key).hidden = !directory.conflict;
+    feedback('');
+  }
+  function populate(d, id = '') {
+    directory = d;
+    $('profile').replaceChildren(new Option('New player', ''));
+    for (const p of d.players) $('profile').add(new Option(p.name + ' · ' + p.id.slice(-6)
+      + (p.active ? '' : ' · inactive'), p.id));
+    $('profile').value = d.players.some(p => p.id === id) ? id : '';
+    renderPlayer();
+  }
+  function playerError(err) {
+    if (!handleAuthError(err)) feedback(err.data?.error || err.message || 'Console unavailable', 'err');
+  }
+  async function readPlayers() {
+    const d = await api('/api/players?token=' + scanToken);
+    if (!d.players) throw new Error('Player directory unavailable');
+    return d;
+  }
+  async function monitorPlayers() {
+    if (checking || !pin) return;
+    const epoch = session;
+    try {
+      const d = await readPlayers();
+      if (epoch !== session || checking) return;
+      $('directoryState').textContent = d.sync;
+      if (!directory) populate(d);
+      if (directory.version !== d.version) feedback('Directory changed. Reload before editing.', 'warn');
+      else if (scanToken && $('playerMsg').dataset.tone !== 'err') {
+        if (!d.mine) feedback('Scan expired. Scan again.', 'warn');
+        else if (d.captured) feedback('Card captured. Confirm to save.', 'ok');
+        else feedback(d.duplicate ? 'Card already assigned. Tap another card.' : 'Tap the card on the console within 45 seconds.', 'warn');
+      }
+    } catch (err) { if (epoch === session) playerError(err); }
+  }
+  $('profile').onchange = renderPlayer;
+  $('playerActions').onclick = async event => {
+    let op = event.target.dataset.player;
+    if (!op || checking || !pin) return;
+    const epoch = session, p = current(), id = p?.id || '';
+    if (op === 'toggle') op = p.active ? 'disable' : 'enable';
+    if (op === 'save' && !p) op = 'create';
+    const name = $('profileName').value.trim();
+    if (['save','scan','create'].includes(op) && (!/^[A-Za-z0-9 ._'-]{1,18}$/.test(name) || !/[A-Za-z0-9]/.test(name))) {
+      feedback('Enter 1–18 characters with at least one letter or digit.', 'err'); return;
+    }
+    if (['delete','revoke','disable'].includes(op) && !confirm(op + ' for ' + p.name + '?')) return;
+    if (['local','cloud'].includes(op) && !confirm('Keep the entire ' + op + ' directory and discard the other copy?')) return;
+    checking = true;
+    $('profile').disabled = true;
+    try {
+      if (op === 'reload' && !scanToken) { const d = await readPlayers(); if (session === epoch) populate(d); return; }
+      if (op === 'reload') op = 'cancel';
+      const token = op === 'scan' ? scanToken || (crypto.getRandomValues(new Uint32Array(1))[0] || 1)
+        : ['save','create','cancel'].includes(op) ? scanToken : 0;
+      const req = await api('/api/players','POST',{ op, id, name, level: $('difficulty').value, version: directory.version, token });
+      for (let i = 0; i < 15 && session === epoch; ++i) {
+        await new Promise(resolve => setTimeout(resolve, 160));
+        const d = await readPlayers();
+        if (session !== epoch) return;
+        if (d.ticket !== req.ticket) continue;
+        if (d.error) { feedback(d.error, 'err'); return; }
+        scanToken = op === 'scan' ? token : 0;
+        feedback('');
+        if (!scanToken) {
+          populate(d, op === 'create' ? d.players.at(-1)?.id : id);
+          feedback(op === 'cancel' ? 'Cancelled' : 'Saved on console', 'ok');
+        }
+        return;
+      }
+      throw new Error('Response missed. Reload before retrying.');
+    } catch (err) { if (epoch === session) playerError(err); }
+    finally {
+      checking = false;
+      $('profile').disabled = !!scanToken;
+      if (scanToken) monitorPlayers();
+    }
+  };
+
   function lock(message, tone) {
+    session++; clearInterval(playerTimer); scanToken = 0; directory = null;
+    $('profile').replaceChildren(); $('profile').disabled = false;
+    $('profileName').value = ''; $('cardState').textContent = ''; feedback('');
     pin = '';
     clearInterval(pollTimer); clearTimeout(scanTimer);
     $('admin').hidden = true; $('lockPanel').hidden = false;
@@ -57,6 +153,7 @@
       renderStatus(st);
       clearInterval(pollTimer);
       pollTimer = setInterval(refresh, 2000);
+      monitorPlayers(); clearInterval(playerTimer); playerTimer = setInterval(monitorPlayers, 1500);
     } catch (err) {
       if (!handleAuthError(err)) lock(err.status === 0 ? 'The console does not answer. Is this device on the same network?' : 'Error ' + err.status, 'err');
     }

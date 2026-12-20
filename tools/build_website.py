@@ -37,7 +37,8 @@ ESP32 = ROOT / "ESP32"
 OUTPUT = ESP32 / "website_data.h"
 DEFAULT_SKETCHES = ["ESP32/WebServerTest", "ESP32/WebSocketTest", "ESP32/FirebaseTest", "ESP32/GameResultTest", "ESP32/ConsoleTest", "ESP32/EscapeBoxConsole", "ESP32/EspNowPerfTest"]
 MODULE_FILES = ["web_server.h", "website_data.h", "wifi_manager.h", "ws_link.h", "firebase_link.h", "game_results.h", "console_pins.h", "secrets_local.h", "perf_metrics.h", "espnow_perf.h",
-                "admin_auth.h", "touch_xpt2046.h", "ui_theme.h", "tft_keyboard.h", "wifi_settings_ui.h", "wifi_settings_web.h"]
+                "admin_auth.h", "touch_xpt2046.h", "ui_theme.h", "tft_keyboard.h", "wifi_settings_ui.h", "wifi_settings_web.h",
+                "player_model.h", "player_store.h", "player_admin.h", "player_touch.inc.h"]
 
 MIME = {
     ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",

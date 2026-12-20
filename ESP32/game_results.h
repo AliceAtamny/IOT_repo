@@ -49,7 +49,7 @@
 /** One finished game, as stored under /sessions/<sessionId> (protocol §8). */
 struct GameRecord {
   char sessionId[12] = "";     // "S-000124"
-  char playerId[24] = "";      // RFID UID, uppercase hex
+  char playerId[24] = "";      // permanent player ID
   char playerName[24] = "";
   bool success = false;        // true = SUCCESS, false = TIMEOUT
   uint32_t durationSec = 0;    // active play only, pauses not counted

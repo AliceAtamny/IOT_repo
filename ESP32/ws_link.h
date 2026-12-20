@@ -98,7 +98,7 @@ inline const char *tiltName(Tilt t) {
 /** Everything the `state` message carries. Empty strings are sent as null. */
 struct ConsoleState {
   GameState state = GameState::IDLE;
-  char playerId[24] = "";        // RFID UID in uppercase hex, "" = null
+  char playerId[24] = "";        // permanent player ID, "" = null
   char playerName[24] = "";      // "" = null
   char sessionId[12] = "";       // "S-000124", "" = null
   uint16_t timeLeft = 300;

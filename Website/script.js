@@ -765,7 +765,7 @@ function createDashboard(maze) {
     ui.playerBox.toggleAttribute('data-empty', !has);
     setText(ui.playerAvatar, has ? st.playerName.charAt(0).toUpperCase() : '?');
     setText(ui.playerName, has ? st.playerName : 'No player yet');
-    setText(ui.playerCard, has ? `Card ${st.playerId}` : 'Waiting for an RFID card');
+    setText(ui.playerCard, has ? `ID ${st.playerId}` : 'Waiting for an RFID card');
     ui.playerStatus.dataset.tone = has ? 'ok' : 'wait';
     setText(ui.playerStatusText, has ? 'Identified with RFID card'
       : (!st || st.state === 'IDLE') ? 'Ask the player to hold their card near the console'

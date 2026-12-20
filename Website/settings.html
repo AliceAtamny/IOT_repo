@@ -22,7 +22,7 @@
   .back:focus-visible, .settings button:focus-visible, .settings input:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
   .field { display: grid; gap: 6px; margin: 12px 0; }
   .field label { color: var(--muted); font-size: 14px; }
-  .settings input[type=text], .settings input[type=password] {
+  .settings select, .settings input[type=text], .settings input[type=password] {
     font: inherit; font-size: 18px; padding: 12px 14px; border-radius: 12px; color: var(--text);
     background: var(--panel-solid); border: 1px solid var(--line-strong); width: 100%; }
   .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
@@ -61,6 +61,32 @@
   </section>
 
   <div id="admin" hidden>
+    <section class="panel" aria-labelledby="playersTitle">
+      <h2 id="playersTitle">Players</h2>
+      <p class="note" id="directoryState"></p>
+      <div class="field"><label for="profile">Player</label>
+        <select id="profile"><option value="">New player</option></select>
+      </div>
+      <div class="field"><label for="profileName">Name · up to 18 characters</label>
+        <input id="profileName" type="text" autocomplete="off" maxlength="18">
+      </div>
+      <div class="field"><label for="difficulty">Difficulty</label>
+        <select id="difficulty"><option value="1">Standard · 5 min</option>
+          <option value="2">Advanced · 4 min</option><option value="3">Expert · 3 min</option></select>
+      </div>
+      <p class="note" id="cardState"></p>
+      <p class="msg" role="status" id="playerMsg"></p>
+      <div class="row" id="playerActions">
+        <button class="btn btn-ghost" data-player="scan">Scan card</button>
+        <button class="btn btn-ghost" data-player="save">Confirm</button>
+        <button class="btn btn-ghost" data-player="revoke">Revoke card</button>
+        <button class="btn btn-ghost" data-player="toggle">Deactivate</button>
+        <button class="btn btn-ghost" data-player="delete">Delete</button>
+        <button class="btn btn-ghost" data-player="local" hidden>Keep local directory</button>
+        <button class="btn btn-ghost" data-player="cloud" hidden>Keep cloud directory</button>
+        <button class="btn btn-ghost" data-player="reload">Cancel / reload</button>
+      </div>
+    </section>
     <section class="panel" aria-labelledby="statusTitle">
       <h2 id="statusTitle">Connection</h2>
       <dl class="kv" aria-live="polite">

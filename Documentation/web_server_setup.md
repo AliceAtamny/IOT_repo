@@ -284,11 +284,11 @@ Changes to Nour's code while merging:
 - Display: the maze from `MAZE_ART` (same as the website), player, timer, steps / wall hits and result. A move redraws
   two cells, not the whole screen.
 
-**2026-12-20:** pins now come only from `console_pins.h` (PN532 on SDA 25 / SCL 26), and Nour's card (`8B4D5E4F`) is
-registered. Compiled with ESP32 core 3.3.12 and run in a PC simulation against the real website; not yet run on the board.
+The console uses the PN532 pins in `console_pins.h` (SDA 25 / SCL 26).
+Register all cards, including Nour's, through [Players](player_management.md).
 
 **Open points (TODO in the code):**
-1. More real card UIDs in `CARDS` (an unknown card prints its UID on Serial and on the screen).
+1. Test the merged display and enrollment on the board.
 2. LEDs and sound (Nour); Jawad's ESP-NOW receiver calls `tilt()` / `pressButton()`. Until then the robot moves with
    the Serial keys, and the website shows the hand module as "Linked" because `handConnected` is fixed to `true`.
 3. **Flash is 96 % full** (1,266,041 of 1,310,720 bytes). Set

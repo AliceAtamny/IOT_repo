@@ -20,7 +20,7 @@
  *   - LEDs + speaker (Nour)
  *   - ESP-NOW receiver of the hand module (Jawad)
  *   Until then, tilt and the hand-module button come from the Serial Monitor:
- *     w a s d = tilt, b = button, h = hand link on/off, c/v = test cards, N = NFC retry, i = status
+ *     w a s d = tilt, b = button, h = hand link on/off, c/v = test UID reads, N = NFC retry, i = status
  *
  * Credentials: only in secrets_local.h (git-ignored). Never put them here.
  * BEFORE COMPILING (from the repo root):  python3 tools/build_website.py
@@ -68,15 +68,8 @@
 const uint32_t RFID_I2C_HZ = 100000;        // pins: console_pins.h (NFC_SDA, NFC_SCL)
 const uint8_t RFID_I2C_ADDR = 0x24;
 
-/* ---------- players (protocol §1: fixed card list in the console) ----------
- * UID = uppercase hex, no spaces. An unknown card prints its UID on the
- * Serial Monitor and the display: copy it here to register the card. */
-struct Card { const char *uid; const char *name; };
-static const Card CARDS[] = {
-  {"8B4D5E4F", "Nour"},     // real card
-  {"04A1B2C3", "Dana"},     // test UID (Serial key c)
-  {"04D5E6F7", "Noam"},     // test UID (Serial key v)
-};
+uint8_t playerLevel = 1;
+uint32_t identifiedVersion = 0;
 
 /* The fixed maze. MUST be identical to CONFIG.MAZE in Website/script.js. */
 static const char *const MAZE_ART[] = {
@@ -263,13 +256,13 @@ void drawScreen() {
       tft.drawLine(106,94,117,105,C_GOAL);
       tft.drawLine(117,105,135,82,C_GOAL);
       centered("Welcome", 145, 3, ILI9341_WHITE);
-      centered(game.playerName, 179, 4, C_SOFT);
+      centered(game.playerName, 179, strlen(game.playerName)>10 ? 2 : 4, C_SOFT);
       centered("Press Start", 236, 2, ILI9341_WHITE);
       centered("on the website", 258, 2, ILI9341_WHITE);
     } else {
       centered(nfcOk ? "Scan your card" : "NFC ERROR", 112, 3, C_SOFT);
       if (lastUnknownCard[0]) {
-        centered("Unknown card", 160, 2, ILI9341_YELLOW);
+        centered(players::cache.conflict ? "Sync conflict" : "Card not active", 160, 2, ILI9341_YELLOW);
         centered(lastUnknownCard, 190, 2, ILI9341_WHITE);
       } else {
         centered(nfcOk ? "Waiting for player" : "Check reader / send N", 165, 2, ILI9341_WHITE);
@@ -365,7 +358,7 @@ void handleCommand(const WsCommand &c) {
   switch (c.cmd) {
     case WsCmd::START: {
       if (game.state != GameState::IDLE) { wsSendAck(c, WS_INVALID_STATE); return; }
-      if (!game.playerId[0]) { wsSendAck(c, WS_NO_PLAYER); return; }
+      if (!game.playerId[0] || players::scan.token || identifiedVersion!=players::generation) { wsSendAck(c, WS_NO_PLAYER); return; }
       const uint32_t n = prefs.getUInt("session", 0) + 1;
       prefs.putUInt("session", n);                     // saved BEFORE the game begins (§8)
       formatSession(n, game.sessionId, sizeof(game.sessionId));
@@ -389,6 +382,7 @@ void handleCommand(const WsCommand &c) {
       break;
     case WsCmd::RESET:
       game.state = GameState::IDLE;
+      game.timeLimit=TIME_LIMIT;
       game.playerId[0] = 0; game.playerName[0] = 0;
       lastUnknownCard[0] = 0;
       resetLiveFields();
@@ -427,7 +421,7 @@ void endGame(GameResult r) {
   rec.wallHits = game.wallHits;
   rec.pauses = pauses;
   rec.mazeSize = game.mazeSize;
-  rec.level = 1;
+  rec.level = playerLevel;
   rec.endedAt = firebaseEpochMs();
   if (!resultsEnqueue(rec)) Serial.println("[GAME] WARNING: result not queued (see above)");
   Serial.printf("[GAME] %s ended: %s\n", game.sessionId, rec.success ? "SUCCESS" : "TIMEOUT");
@@ -465,26 +459,35 @@ void pressButton() {
 }
 
 /* A card was read (or typed on Serial). Cards count only in IDLE (protocol §2). */
+void clearIdentification() {
+  if (!game.playerId[0]) return;
+  game.playerId[0]=game.playerName[0]=0;
+  game.timeLeft=game.timeLimit=TIME_LIMIT;
+  sendState();
+}
 void scanCard(const char *uid) {
-  if (game.state != GameState::IDLE) return;
-  for (const Card &c : CARDS) {
-    if (!strcmp(c.uid, uid)) {
-      if (!strcmp(game.playerId, uid) && !lastUnknownCard[0]) return;         // same card held still: nothing new
-      strlcpy(game.playerId, c.uid, sizeof(game.playerId));
-      strlcpy(game.playerName, c.name, sizeof(game.playerName));
+  if (game.state != GameState::IDLE || players::scan.token) return;
+  const auto *p=players::cache.dir.identify(uid);
+  if (p && players::storageOk && !players::cache.conflict) {
+      if (!strcmp(game.playerId,p->id)) return;
+      identifiedVersion=players::generation;
+      playerLevel=p->level;
+      game.timeLimit=game.timeLeft=TIME_LIMIT-60*(playerLevel-1);
+      strlcpy(game.playerId,p->id,sizeof(game.playerId));
+      strlcpy(game.playerName,p->name,sizeof(game.playerName));
       lastUnknownCard[0] = 0;
-      Serial.printf("[RFID] player %s identified (%s)\n", c.name, uid);
+      Serial.printf("[RFID] player %s identified (%s)\n", p->name, uid);
       wsSendEvent("PLAYER_IDENTIFIED");
       sendState();
 #if DEBUG_MODE
       if (perfCardUidUs) PERF_RECORD_SINCE(PERF_NFC_UID_TO_IDENTIFIED, perfCardUidUs);   // real PN532 reads only
 #endif
       return;
-    }
   }
+  clearIdentification();
   if (!strcmp(lastUnknownCard, uid)) return;           // report an unknown card once, not every poll
   strlcpy(lastUnknownCard, uid, sizeof(lastUnknownCard));
-  Serial.printf("[RFID] unknown card %s  (add it to CARDS to register it)\n", uid);
+  Serial.printf("[RFID] unknown card %s\n", uid);
   wsSendEvent("CARD_UNKNOWN", "cardId", uid);
   screenDirty = true;
 }
@@ -528,7 +531,7 @@ void rfidLoop() {
 #endif
   char text[21];
   for (uint8_t i = 0; i < r[5]; i++) snprintf(text + 2 * i, 3, "%02X", r[6 + i]);
-  scanCard(text);
+  if (!players::capture(text)) scanCard(text);
 #if DEBUG_MODE
   perfCardUidUs = 0;
 #endif
@@ -654,9 +657,11 @@ void setup() {
   perfWifiBeginUs = perfNowUs();
 #endif
   adminBegin();
+  players::begin(nfcOk);
   wifiManagerBegin();                                  // non-blocking: saved network (NVS) in the background
   startWebServer();
   startWebSocket();
+  players::startWeb();
   startWifiSettingsWeb();                              // /api/wifi/* for /settings.html (admin PIN)
   wifiUi.begin(tft, touch, TFT_ROTATION);
   startFirebase();
@@ -665,7 +670,7 @@ void setup() {
   espNowPerfBeginResponder();                          // answers EspNowPerfTest pings (developer only)
   Serial.println("[PERF] DEBUG_MODE on: measurements print here. Keys: p = report, x = reset");
 #endif
-  Serial.println("Serial keys: w a s d = tilt, b = button, h = hand link, c/v = test cards, N = NFC retry, i = status");
+  Serial.println("Serial keys: w a s d = tilt, b = button, h = hand link, c/v = test UID reads, N = NFC retry, i = status");
 }
 
 void loop() {
@@ -689,6 +694,11 @@ void loop() {
     sendState();
   }
 
+  players::reader=nfcOk;
+  players::process(game.state==GameState::IDLE);
+  if (!gameActive) players::sync();
+  if (game.state==GameState::IDLE && (identifiedVersion!=players::generation || players::scan.token))
+    clearIdentification();
   WsCommand c;
   while (wsNextCommand(c, game)) handleCommand(c);
   while (Serial.available()) handleKey((char)Serial.read());
