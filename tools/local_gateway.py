@@ -90,6 +90,8 @@ def set_define(text, name, value):
     if pat.search(text):
         return pat.sub(lambda _: line, text, count=1)
     guard = re.search(r"^#ifndef ESCAPE_GATEWAY", text, re.M)       # keep gateway values above the test block
+    if not guard and re.match(r"\s*#ifndef\s+\w+\s*\n\s*#define", text):   # include guard: stay inside it
+        guard = list(re.finditer(r"^#endif", text, re.M))[-1]
     if not guard and not text.endswith("\n"):
         text += "\n"
     pos = guard.start() if guard else len(text)
