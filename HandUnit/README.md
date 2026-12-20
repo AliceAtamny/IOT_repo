@@ -8,7 +8,7 @@ console over **ESP-NOW**, with a message number and a heartbeat 5 times a second
 HandUnit/
   HandUnit/                 Arduino sketch for the hand unit (flash this on board 2)
     hand_config.h           every pin and default value
-    MotionSensor.*          MPU6500 driver (register level, like MPU6500_test.ino)
+    MotionSensor.*          tilt sensor driver: Nunchuk (current) or MPU6500 (register level)
     TiltFilter.h            accel + gyro -> pitch / roll (complementary filter)
     TiltStepDetector.*      tilt -> ONE step, next only after the centre
     ButtonGesture.*         debounce: short press = Confirm, hold 3 s = recalibrate
@@ -30,7 +30,40 @@ code, but they have not been compiled.
 
 ## 1. Wiring (hand unit, board 2)
 
-These are the same pins as the MPU6500 and button unit tests.
+**Current setup: Wii Nunchuk as the tilt sensor.** The MPU6500 module is faulty, so for
+now (approved by the team leader) the Nunchuk's accelerometer is used instead. It is
+selected by `HAND_SENSOR_NUNCHUK 1` in `hand_config.h` (the current setting). The sensor
+uses the same I2C pins as `MPU6500_test.ino` and `test_nunchuk.ino` (SDA 21, SCL 22).
+
+| Part | Part pin | ESP32 pin | Note |
+|------|----------|-----------|------|
+| Nunchuk | `+` | **3V3** | never 5 V |
+| Nunchuk | `-` | **GND** | |
+| Nunchuk | `d` (data) | **GPIO21** (SDA) | |
+| Nunchuk | `c` (clock) | **GPIO22** (SCL) | I2C address 0x52 |
+| Push button | one leg | **GPIO13** | internal pull-up, so no resistor is needed |
+| Push button | the **diagonal** leg | **GND** | on a 4-leg button, the diagonal legs are always on different sides of the switch |
+| Status LED | | GPIO2 (on-board blue LED) | nothing to wire |
+| Power | USB | | powered from the USB cable (laptop or PC) |
+
+The button is on **GPIO13**. This is not the pin of `push_button_test.ino`, which used GPIO27.
+
+```
+        ESP32 DevKit (hand)                 Nunchuk
+        3V3  ────────────────────────────── +
+        GND  ────────────────────────────── -
+        GPIO22 ──────────────────────────── c (clock)
+        GPIO21 ──────────────────────────── d (data)
+
+        GPIO13 ──── [ button ] ──── GND
+```
+
+The Nunchuk has no gyro, so its tilt is plain smoothed accelerometer data. The step
+thresholds and the serial commands below work the same way with both sensors.
+
+### When the replacement MPU6500 arrives
+Set `HAND_SENSOR_NUNCHUK` to **0** in `hand_config.h`, flash again, and wire it like this
+(same I2C pins as `MPU6500_test.ino`). The button, LED and power stay the same.
 
 | Part | Part pin | ESP32 pin | Note |
 |------|----------|-----------|------|
@@ -41,10 +74,6 @@ These are the same pins as the MPU6500 and button unit tests.
 | MPU6500 | AD0 | **GND** (or leave it unconnected) | address 0x68. If AD0 is high, the address is 0x69 (change `MPU_ADDR`) |
 | MPU6500 | NCS | **3V3** if your module has this pin | keeps the chip in I2C mode. Wire it the same way as in the unit test |
 | MPU6500 | INT, FSYNC, EDA, ECL | not connected | |
-| Push button | one leg | **GPIO13** | internal pull-up, so no resistor is needed |
-| Push button | the **diagonal** leg | **GND** | on a 4-leg button, the diagonal legs are always on different sides of the switch |
-| Status LED | | GPIO2 (on-board blue LED) | nothing to wire |
-| Power | USB | | a power bank for the demo |
 
 ```
         ESP32 DevKit (hand)                 MPU6500
@@ -52,8 +81,6 @@ These are the same pins as the MPU6500 and button unit tests.
         GND  ────────────────────────────── GND   (and AD0)
         GPIO22 ──────────────────────────── SCL
         GPIO21 ──────────────────────────── SDA
-
-        GPIO13 ──── [ button ] ──── GND
 ```
 
 **Mounting:** the code assumes the sensor lies flat on the back of the hand, with its
@@ -96,20 +123,22 @@ for the report as you go.
 
 ### Step 0: inventory (task 1)
 Two ESP32 boards, two USB cables that carry **data** (not only charging), two power
-outlets or USB ports, the MPU6500, the button, jumpers (male-male and male-female),
-breadboards and a power bank. Label the boards **CONSOLE** and **HAND**.
+outlets or USB ports, the Nunchuk (or the MPU6500 once it is replaced), the button,
+jumpers (male-male and male-female) and breadboards. Label the boards **CONSOLE** and **HAND**.
 
 ### Step 1: board and sensor (task 2)
-Flash `HandUnit`. The boot log should show:
+Flash `HandUnit`. With the Nunchuk, the boot log should show:
 ```
-[imu] MPU6500 found (addr 0x68, id 0x70)
+[imu] Nunchuk found (addr 0x52) - used as the tilt sensor
 [cal] no saved rest position yet
 [cal] HOLD STILL in the rest position for 1.5 s...
 [cal] done: rest p=... r=..., saved
 ```
-- `NOT FOUND`: check SDA 21, SCL 22, 3V3 and GND, and NCS. The sensor is retried every
-  second, so you can fix a wire without resetting the board.
-- `id 0x71` or `0x68`: a different chip (MPU9250 or MPU6050). It works anyway.
+With the MPU6500 (`HAND_SENSOR_NUNCHUK 0`) the first line is
+`[imu] MPU6500 found (addr 0x68, id 0x70)`.
+- `NOT FOUND`: check SDA 21, SCL 22, 3V3 and GND (and NCS on the MPU6500). The sensor is
+  retried every second, so you can fix a wire without resetting the board.
+- MPU only: `id 0x71` or `0x68` means a different chip (MPU9250 or MPU6050). It works anyway.
 
 ### Step 2: measure the rest and the tilts, and choose the thresholds (task 3)
 1. Put the sensor on the hand in the rest position. Type `cal` and hold still.
@@ -168,8 +197,7 @@ With nothing else connected, watch the log:
    Plug it back in: `LINK UP` and `hand restarts 1`.
 
 ### Step 6: demo conditions (task 8)
-- The hand on a **power bank**: some power banks switch off at low current. If the LED
-  goes dark after a few seconds, try another one.
+- The hand unit runs from its USB cable (a laptop or PC port). No power bank is needed.
 - Walk away while watching `rssi` in `s`: about -40 dBm is close, and below about -85 dBm
   messages start to get lost. Note the distance where the link stays clean.
 - Move the hand around normally for 1 minute (not tilting toward a direction): no steps.
@@ -214,6 +242,7 @@ On the console these become the existing `InputEvent` values: `NavUp`, `NavDown`
 
 | You see | Check |
 |---------|-------|
+| `[imu] Nunchuk NOT FOUND` | `d` on 21 and `c` on 22 (not swapped)? `+` on 3V3, `-` on GND? Plug adapter the right way round? |
 | `[imu] MPU6500 NOT FOUND` | SDA and SCL swapped? 3V3 and GND? NCS on 3V3? |
 | Steps in the wrong direction | `swap`, `invp`, `invr` (step 2) |
 | Steps happen by themselves | `noise`, then raise `exit` and `enter`. Recalibrate at the rest position |
