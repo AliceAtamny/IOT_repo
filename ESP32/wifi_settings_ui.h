@@ -75,7 +75,37 @@ class WifiSettingsUi {
   bool active() const { return active_; }
 
   /** physical = BOOT-button setup mode (no PIN, hotspot on). */
+#ifdef MANAGED_BOX
+  void response(JsonDocument &d) {
+    if (!active_ || !waiting_ || d["request"].as<uint32_t>() != request_) return;
+    waiting_ = false;
+    if (d["op"] != "screen") { closeRequested_ = true; return; }
+    strlcpy(nonce_, d["nonce"] | "", sizeof(nonce_));
+    const char *title = d["title"] | "Admin";
+    if (d["input"] | false) {
+      screen_ = Screen::PIN;
+      kb_.open(g(), title, 63, d["secret"] | false);
+      return;
+    }
+    screen_ = Screen::REMOTE;
+    nBtns_ = 0; pressedBtn_ = -1;
+    header(title);
+    uint8_t i = 0;
+    for (JsonVariant v : d["labels"].as<JsonArray>()) {
+      if (i >= 6) break;
+      strlcpy(labels_[i], v | "", sizeof(labels_[i]));
+      addBtn({4, (int16_t)(30 + i * 30), 312, 28}, labels_[i], B_ROW0+i, ui::CYAN, 1);
+      i++;
+    }
+    addBtn({4,210,312,28}, "Lock", B_EXIT, ui::CORAL, 1);
+    drawButtons();
+  }
+#endif
   void open(bool physical) {
+#ifdef MANAGED_BOX
+    physical = false;
+    nonce_[0] = 0; waiting_ = false;
+#endif
     active_ = true; physical_ = physical; lastTouchMs_ = millis();
     tft_->setRotation(landscape_);
     afterCal_ = physical ? Screen::HOTSPOT : Screen::PIN;
@@ -98,6 +128,12 @@ class WifiSettingsUi {
    *  (the caller then redraws its own screen). */
   bool loop(bool gameRunning) {
     if (!active_) return false;
+#ifdef MANAGED_BOX
+    if (!wsClientCount() || !firebaseConnected() || millis()-lastTouchMs_ > (waiting_ ? 10000u : 30000u)) {
+      close(); return true;
+    }
+    if (waiting_) return false;
+#endif
     const uint32_t now = millis();
     if (gameRunning || (screen_ != Screen::CONNECTING && now - lastTouchMs_ > WIFI_UI_IDLE_CLOSE_MS)) { close(); return true; }
     if (now - lastPoll_ >= 20) { lastPoll_ = now; pollTouch(); }
@@ -107,7 +143,7 @@ class WifiSettingsUi {
   }
 
  private:
-  enum class Screen : uint8_t { CALIBRATE, PIN, MENU, LIST, KEY_SSID, KEY_PASS, CONNECTING, RESULT, FORGET, HOTSPOT, QR };
+  enum class Screen : uint8_t { REMOTE, CALIBRATE, PIN, MENU, LIST, KEY_SSID, KEY_PASS, CONNECTING, RESULT, FORGET, HOTSPOT, QR };
   enum Btn : uint8_t { B_NONE = 0, B_SCAN, B_HIDDEN, B_HOTSPOT, B_QR, B_FORGET, B_EXIT, B_BACK, B_RESCAN, B_UP, B_DOWN,
                        B_CANCEL, B_OK, B_RETRY, B_CONFIRM, B_STOP_AP, B_CAL, B_ROW0 = 100 };
   struct Button { ui::Rect r; const char *label; uint8_t size; uint16_t accent; uint8_t id; bool enabled; };
@@ -133,6 +169,22 @@ class WifiSettingsUi {
 
   Adafruit_GFX &g() { return *tft_; }
 
+#ifdef MANAGED_BOX
+  char nonce_[21] = {}, labels_[6][51] = {};
+  uint32_t request_ = 0;
+  bool waiting_ = false;
+  void submit(int index, const char *value = "") {
+    JsonDocument d;
+    d["type"] = "touch"; d["nonce"] = (const char *)nonce_; d["index"] = index;
+    d["value"] = value; d["request"] = ++request_;
+    waiting_ = ws_link_detail::sendDoc(d);
+    if (!waiting_) closeRequested_ = true;
+    kb_.wipe();
+    screen_ = Screen::REMOTE;
+    nBtns_ = 0; pressedBtn_ = -1;
+    header("Checking...");
+  }
+#endif
   void close() {
     active_ = false; closeRequested_ = false; kb_.wipe();
     tft_->setRotation(portrait_);
@@ -179,7 +231,7 @@ class WifiSettingsUi {
   }
   void paintBtn(int i, bool pressed) {
     const Button &b = btns_[i];
-    if (b.id >= B_ROW0) { drawRow(b.id - B_ROW0, pressed); return; }
+    if (screen_ != Screen::REMOTE && b.id >= B_ROW0) { drawRow(b.id - B_ROW0, pressed); return; }
     ui::button(g(), b.r, b.label, b.size, b.accent, pressed, b.enabled);
   }
   void drawButtons() { for (int i = 0; i < nBtns_; i++) paintBtn(i, false); }
@@ -188,7 +240,7 @@ class WifiSettingsUi {
     g().fillScreen(ui::BG);
     g().fillRect(0, 0, 320, 28, ui::PANEL);
     g().drawFastHLine(0, 28, 320, ui::LINE);
-    g().setTextSize(2); g().setTextColor(ui::CYAN);
+    g().setTextSize(strlen(title) > 25 ? 1 : 2); g().setTextColor(ui::CYAN);
     g().setCursor(8, 7); g().print(title);
   }
   void text(int16_t x, int16_t y, const char *s, uint8_t size = 1, uint16_t color = ui::TEXT) {
@@ -200,7 +252,7 @@ class WifiSettingsUi {
     screen_ = s; nBtns_ = 0; pressedBtn_ = -1; statusHash_ = 0;
     switch (s) {
       case Screen::CALIBRATE: calStep_ = 0; drawCalibration(); break;
-      case Screen::PIN: openPin("Admin PIN"); break;
+      case Screen::PIN: openPin("Admin web code"); break;
       case Screen::MENU: drawMenu(); break;
       case Screen::LIST: drawList(); break;
       case Screen::KEY_SSID: kb_.open(g(), "Hidden network: name (SSID)", 32, false, ssid_); break;
@@ -231,6 +283,10 @@ class WifiSettingsUi {
     if (r == TftKeyboard::Result::NONE) return;
     if (screen_ == Screen::PIN) {
       if (r == TftKeyboard::Result::CANCEL) { kb_.wipe(); closeRequested_ = true; return; }
+#ifdef MANAGED_BOX
+      submit(0, kb_.text());
+      return;
+#else
       const bool ok = adminCheckPin(kb_.text());
       kb_.wipe();
       if (ok) { go(Screen::MENU); return; }
@@ -238,6 +294,7 @@ class WifiSettingsUi {
       if (adminLockedSeconds()) snprintf(t, sizeof(t), "Locked: wait %lu s", (unsigned long)adminLockedSeconds());
       else snprintf(t, sizeof(t), "Wrong PIN (%u tries left)", adminTriesLeft());
       openPin(t);
+#endif
       return;
     }
     if (r == TftKeyboard::Result::CANCEL) { kb_.wipe(); go(screen_ == Screen::KEY_PASS && nNets_ ? Screen::LIST : Screen::MENU); return; }
@@ -266,6 +323,13 @@ class WifiSettingsUi {
   }
 
   void onButton(uint8_t id) {
+#ifdef MANAGED_BOX
+    if (screen_ == Screen::REMOTE) {
+      if (id == B_EXIT) closeRequested_ = true;
+      else if (id >= B_ROW0) submit(id - B_ROW0);
+      return;
+    }
+#endif
     switch (id) {
       case B_SCAN: case B_RESCAN: wifiRequestScan(); scanAskedMs_ = millis(); scanWaiting_ = true; scroll_ = 0; go(Screen::LIST); break;
       case B_HIDDEN: ssid_[0] = 0; nNets_ = 0; go(Screen::KEY_SSID); break;

@@ -5,22 +5,19 @@
  *   From Nour  (Unit Tests/tft_nfc_integration_test.ino, Display/, console_pins.h):
  *     ILI9341 2.8" display (maze, player, result) + PN532 card reader (I2C)
  *   From Alice (Tasks 3–7):
- *     web_server.h  dashboard at http://<console-ip>/
+ *     web_server.h  gateway-only listener
  *     ws_link.h     ws://<console-ip>/ws  (protocol v1.1 commands, state, events)
  *     firebase_link.h + game_results.h  results at /sessions/<sessionId>
  *   Game logic (state machine, timer, fixed 5×5 maze, session IDs in NVS):
  *     the tested ConsoleTest version, unchanged. The display draws the same MAZE_ART.
  *
- *   Wi-Fi settings (no reflash to change networks): wifi_manager.h (NVS, setup
- *     hotspot), wifi_settings_ui.h (touch screen: hold the screen 3 s + admin PIN,
- *     or hold BOOT 3 s for setup mode), wifi_settings_web.h + /settings.html.
- *     See Documentation/wifi_configuration.md
+ *   Managed deployment and touchscreen pairing: Documentation/admin.md
  *
  * NOT YET IN THIS VERSION (other tasks, marked TODO below):
  *   - LEDs + speaker (Nour)
  *   - ESP-NOW receiver of the hand module (Jawad)
  *   Until then, tilt and the hand-module button come from the Serial Monitor:
- *     w a s d = tilt, b = button, h = hand link on/off, c/v = test cards, N = NFC retry, i = status
+ *     w a s d = tilt, b = button, h = hand link on/off, N = NFC retry, i = status
  *
  * Credentials: only in secrets_local.h (git-ignored). Never put them here.
  * BEFORE COMPILING (from the repo root):  python3 tools/build_website.py
@@ -52,7 +49,9 @@
 #include "console_pins.h"
 #include "wifi_manager.h"
 #include "web_server.h"
+#define MANAGED_BOX 1
 #include "ws_link.h"
+#include "card_registration.h"
 #include "firebase_link.h"
 #include "game_results.h"
 #include "perf_metrics.h"
@@ -60,7 +59,7 @@
 #include "admin_auth.h"
 #include "touch_xpt2046.h"
 #include "wifi_settings_ui.h"
-#include "wifi_settings_web.h"
+
 
 #ifndef TFT_ROTATION
 #define TFT_ROTATION 0                      // portrait. Use 2 if the picture is upside down.
@@ -68,15 +67,10 @@
 const uint32_t RFID_I2C_HZ = 100000;        // pins: console_pins.h (NFC_SDA, NFC_SCL)
 const uint8_t RFID_I2C_ADDR = 0x24;
 
-/* ---------- players (protocol §1: fixed card list in the console) ----------
- * UID = uppercase hex, no spaces. An unknown card prints its UID on the
- * Serial Monitor and the display: copy it here to register the card. */
-struct Card { const char *uid; const char *name; };
-static const Card CARDS[] = {
-  {"8B4D5E4F", "Nour"},     // real card
-  {"04A1B2C3", "Dana"},     // test UID (Serial key c)
-  {"04D5E6F7", "Noam"},     // test UID (Serial key v)
-};
+CardRegistration registration;
+uint8_t difficulty = 1;
+char pendingCard[24] = {};
+uint32_t scanAt = 0;
 
 /* The fixed maze. MUST be identical to CONFIG.MAZE in Website/script.js. */
 static const char *const MAZE_ART[] = {
@@ -104,9 +98,6 @@ PN532 nfc(pn532_i2c);
 bool nfcOk = false;
 TouchXpt2046 touch;                         // XPT2046 on the display PCB (T_CS = TOUCH_CS)
 WifiSettingsUi wifiUi;                      // Wi-Fi settings screens (administrators)
-const uint8_t BOOT_BUTTON_PIN = 0;          // the DevKit's BOOT button: hold 3 s = physical setup mode
-const uint32_t SETUP_HOLD_MS = 3000;
-uint32_t bootHeldSince = 0;
 
 ConsoleState game;
 Preferences prefs;
@@ -242,7 +233,7 @@ void drawLinks() {
   shownLinks = linksKey();
   char text[52];
   if (isWiFiConnected()) {
-    snprintf(text, sizeof(text), "http://%s/  Cloud %s", WiFi.localIP().toString().c_str(), firebaseConnected() ? "OK" : "offline");
+    snprintf(text, sizeof(text), "IP %s  Cloud %s", WiFi.localIP().toString().c_str(), firebaseConnected() ? "OK" : "offline");
   } else {
     snprintf(text, sizeof(text), "WiFi not connected");
   }
@@ -257,6 +248,13 @@ void drawScreen() {
   tft.fillRect(0, 0, tft.width(), 38, C_HEADER);
   centered("ESCAPE BOX", 9, 3, ILI9341_WHITE);
 
+  if (registration.active()) {
+    centered(registration.captured ? "Card scanned" : "Please scan your card", 125,
+             registration.captured ? 2 : 1, C_SOFT);
+    centered(registration.captured ? "Remove card" : "Add Player", 165, 2, ILI9341_WHITE);
+    drawLinks();
+    return;
+  }
   if (game.state == GameState::IDLE) {
     if (game.playerId[0]) {
       tft.drawCircle(120, 94, 26, C_GOAL);
@@ -328,15 +326,6 @@ void displayLoop() {
 }
 
 /* ---------- helpers ---------- */
-/* BOOT button held 3 s (only while no game is running) = physical setup mode. */
-bool bootButtonHeld() {
-  if (digitalRead(BOOT_BUTTON_PIN) == HIGH) { bootHeldSince = 0; return false; }
-  if (!bootHeldSince) bootHeldSince = millis();
-  if (millis() - bootHeldSince < SETUP_HOLD_MS) return false;
-  bootHeldSince = 0;
-  return true;
-}
-
 void sendState() {
 #if DEBUG_MODE
   perfStateSends++;
@@ -366,7 +355,8 @@ void handleCommand(const WsCommand &c) {
     case WsCmd::START: {
       if (game.state != GameState::IDLE) { wsSendAck(c, WS_INVALID_STATE); return; }
       if (!game.playerId[0]) { wsSendAck(c, WS_NO_PLAYER); return; }
-      const uint32_t n = prefs.getUInt("session", 0) + 1;
+      const uint32_t n = c.number;
+      if (!n || n >= 900000 || resultsPendingCount() >= RESULTS_QUEUE_SIZE) { wsSendAck(c, WS_INVALID_STATE); return; }
       prefs.putUInt("session", n);                     // saved BEFORE the game begins (§8)
       formatSession(n, game.sessionId, sizeof(game.sessionId));
       resetLiveFields();
@@ -390,7 +380,7 @@ void handleCommand(const WsCommand &c) {
     case WsCmd::RESET:
       game.state = GameState::IDLE;
       game.playerId[0] = 0; game.playerName[0] = 0;
-      lastUnknownCard[0] = 0;
+      pendingCard[0] = lastUnknownCard[0] = 0;
       resetLiveFields();
       if (lastEndedSession) {                          // keep showing the last finished game (§3)
         formatSession(lastEndedSession, game.sessionId, sizeof(game.sessionId));
@@ -427,7 +417,7 @@ void endGame(GameResult r) {
   rec.wallHits = game.wallHits;
   rec.pauses = pauses;
   rec.mazeSize = game.mazeSize;
-  rec.level = 1;
+  rec.level = difficulty;
   rec.endedAt = firebaseEpochMs();
   if (!resultsEnqueue(rec)) Serial.println("[GAME] WARNING: result not queued (see above)");
   Serial.printf("[GAME] %s ended: %s\n", game.sessionId, rec.success ? "SUCCESS" : "TIMEOUT");
@@ -464,29 +454,142 @@ void pressButton() {
   sendState();
 }
 
-/* A card was read (or typed on Serial). Cards count only in IDLE (protocol §2). */
+// Registration events travel only over the encrypted gateway connection.
+void registrationEvent(const char *event, const char *request, const char *uid) {
+  JsonDocument d;
+  d["type"] = "event"; d["event"] = event; d["request"] = request;
+  if (uid) d["uid"] = uid;
+  ws_link_detail::sendDoc(d);
+}
+
+void endRegistration() {
+  registration.clear();
+  screenDirty = true;
+}
+
+// Store only gameplay fields. NVS keys are limited to 15 characters.
+// Check the full ID before replacing or removing a cached profile.
+void cachePlayer(JsonDocument &d) {
+  const char *id = d["key"] | "";
+  const char *revision = d["revision"] | "";
+  if (strlen(id) != 20 || strlen(revision) != 20) return;
+  char key[16]; strlcpy(key, id, sizeof(key));
+  Preferences local;
+  bool ok = local.begin("players", false);
+  if (ok) {
+    String old = local.getString(key, "");
+    JsonDocument previous;
+    if (old.length() && (deserializeJson(previous,old) || strcmp(previous["id"] | "",id))) ok = false;
+    if (ok && d["profile"].isNull()) ok = !local.isKey(key) || local.remove(key);
+    else if (ok) {
+      String value;
+      serializeJson(d["profile"], value);
+      ok = !strcmp(d["profile"]["id"] | "",id) && value.length() < 320 &&
+           (old == value || local.putString(key,value) == value.length()) &&
+           local.getString(key,"") == value;
+    }
+    local.end();
+  }
+  JsonDocument reply;
+  reply["type"]="event"; reply["event"]="PLAYER_CACHE"; reply["ok"]=ok;
+  reply["key"]=id; reply["revision"]=revision;
+  ws_link_detail::sendDoc(reply);
+}
+
 void scanCard(const char *uid) {
-  if (game.state != GameState::IDLE) return;
-  for (const Card &c : CARDS) {
-    if (!strcmp(c.uid, uid)) {
-      if (!strcmp(game.playerId, uid) && !lastUnknownCard[0]) return;         // same card held still: nothing new
-      strlcpy(game.playerId, c.uid, sizeof(game.playerId));
-      strlcpy(game.playerName, c.name, sizeof(game.playerName));
-      lastUnknownCard[0] = 0;
-      Serial.printf("[RFID] player %s identified (%s)\n", c.name, uid);
-      wsSendEvent("PLAYER_IDENTIFIED");
-      sendState();
-#if DEBUG_MODE
-      if (perfCardUidUs) PERF_RECORD_SINCE(PERF_NFC_UID_TO_IDENTIFIED, perfCardUidUs);   // real PN532 reads only
-#endif
+  if (registration.suppress(uid, millis())) return;
+  if (registration.active()) {
+    registrationEvent("CARD_SCANNED", registration.request, uid);
+    screenDirty = true;
+    return;
+  }
+  if (game.state != GameState::IDLE || wifiUi.active() || !wsClientCount() || !firebaseConnected()) return;
+  if (!strcmp(uid, pendingCard) && millis()-scanAt < (game.playerId[0] ? 15000u : 8000u)) return;
+  scanAt = millis();
+  strlcpy(pendingCard, uid, sizeof(pendingCard));
+  game.playerId[0] = game.playerName[0] = lastUnknownCard[0] = 0;
+  JsonDocument d;
+  d["type"] = "scan"; d["card"] = uid;
+  ws_link_detail::sendDoc(d);
+}
+
+void manageConsole() {
+  using namespace ws_link_detail;
+  ManagementFrame frame;
+  if (!managementQueue() || !xQueueReceive(managementQueue(), &frame, 0)) return;
+  JsonDocument d;
+  if (!firebaseConnected() || !wsClientCount() || deserializeJson(d, frame.data)) return;
+  if (d["cmd"] == "SCAN_CARD") {
+    const char *request = d["request"] | "";
+    if (!nfcOk || wifiUi.active() || game.state != GameState::IDLE ||
+        !registration.begin(request, millis())) {
+      registrationEvent("SCAN_ERROR", request, nullptr);
       return;
     }
+    game.playerId[0] = game.playerName[0] = pendingCard[0] = lastUnknownCard[0] = 0;
+    rfidArmed = false;
+    screenDirty = true;
+    sendState();
+    return;
   }
-  if (!strcmp(lastUnknownCard, uid)) return;           // report an unknown card once, not every poll
-  strlcpy(lastUnknownCard, uid, sizeof(lastUnknownCard));
-  Serial.printf("[RFID] unknown card %s  (add it to CARDS to register it)\n", uid);
-  wsSendEvent("CARD_UNKNOWN", "cardId", uid);
-  screenDirty = true;
+  if (d["cmd"] == "CANCEL_SCAN") {
+    if (!strcmp(registration.request, d["request"] | "")) endRegistration();
+    return;
+  }
+  if (game.state != GameState::IDLE && game.state != GameState::ENDED) return;
+  if (d["op"] == "playerCache") { cachePlayer(d); return; }
+  if (registration.active()) return;
+  if (d["op"] == "identify" && game.state == GameState::IDLE &&
+      !strcmp(pendingCard, d["card"] | "") && millis()-scanAt < 8000) {
+    strlcpy(game.playerId, d["player"] | "", sizeof(game.playerId));
+    strlcpy(game.playerName, d["name"] | "", sizeof(game.playerName));
+    if (game.playerId[0]) {
+      difficulty = constrain(d["level"].as<int>(), 1, 3);
+      game.timeLimit = constrain(d["seconds"].as<int>(), 30, 3600) / difficulty;
+      game.timeLeft = game.timeLimit;
+      wsSendEvent("PLAYER_IDENTIFIED");
+      if (d["number"].as<uint32_t>()) {
+        WsCommand start{};
+        start.cmd = WsCmd::START;
+        start.number = d["number"].as<uint32_t>();
+        handleCommand(start);
+        return;
+      }
+    } else {
+      strlcpy(lastUnknownCard, pendingCard, sizeof(lastUnknownCard));
+      wsSendEvent("CARD_UNKNOWN");
+    }
+    sendState();
+  } else if (d["op"] == "wifi") {
+    wifiRequestConnect(d["ssid"] | "", d["pass"] | "");
+    memset(frame.data, 0, sizeof(frame.data));
+  } else wifiUi.response(d);
+}
+
+// Publish a random, RAM-only boot credential over the authenticated Firebase link.
+// No HTTP or WS listener is opened until Firebase accepts this console.
+void gatewayLoop() {
+  static char key[33] = {};
+  static bool published = false, ready = false;
+  static uint32_t lastAttempt = 0;
+  if (ready) return;
+  if (!published) {
+    if (!firebaseCanSend() || millis()-lastAttempt < 5000) return;
+    lastAttempt = millis();
+    if (!key[0]) for (int i=0; i<32; i+=8) snprintf(key+i, 9, "%08lx", (unsigned long)esp_random());
+    esp_fill_random(gateway_channel::key, 16);
+    char hex[33];
+    for (int i=0; i<16; i++) snprintf(hex+2*i, 3, "%02x", gateway_channel::key[i]);
+    JsonDocument d; d["key"] = (const char *)key; d["channel"] = (const char *)hex;
+    String payload; serializeJson(d, payload);
+    firebaseSetJson("/bridge", payload, [](bool ok, const String &) { published = ok; });
+    return;
+  }
+  using namespace ws_link_detail;
+  if (!managementQueue()) managementQueue() = xQueueCreate(3, sizeof(ManagementFrame));
+  if (!managementQueue()) return;
+  ws_link_detail::socket().setAuthentication("gateway", key, AsyncAuthType::AUTH_BASIC);
+  ready = startWebSocket() && startWebServer();
 }
 
 /* Nour's PN532 read without waiting inside loop(). readPassiveTargetID() of the
@@ -521,7 +624,7 @@ void rfidLoop() {
   rfidArmed = false;                                   // search again on the next poll
   uint8_t r[32];   // [0] cards found, [1] card number, [2..3] SENS_RES, [4] SEL_RES, [5] UID length, [6..] UID
   const int16_t n = pn532_i2c.readResponse(r, sizeof(r), 20);
-  if (n < 7 || r[0] != 1 || r[5] == 0 || r[5] > 10 || 6 + r[5] > n) return;
+  if (n < 7 || r[0] != 1 || (r[5] != 4 && r[5] != 7 && r[5] != 10) || 6 + r[5] > n) return;
 #if DEBUG_MODE
   perfRecordSince(PERF_NFC_READ_CARD, t0);
   perfCardUidUs = perfNowUs();
@@ -583,8 +686,6 @@ void handleKey(char k) {
   if (k == 'x') { perfReset(); espNowPerfReset(); return; }
 #endif
   switch (k) {
-    case 'c': scanCard("04A1B2C3"); break;
-    case 'v': scanCard("04D5E6F7"); break;
     case 'w': tilt(Tilt::UP); break;
     case 'a': tilt(Tilt::LEFT); break;
     case 's': tilt(Tilt::DOWN); break;
@@ -628,7 +729,7 @@ void setup() {
 
   // Display (Nour) and its touch chip, both on hardware SPI.
   touch.begin(TOUCH_CS);                               // keeps T_CS high between reads
-  pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
+
   SPI.begin(TFT_SCLK, TFT_MISO, TFT_MOSI);
   tft.begin(10000000);
   tft.setRotation(TFT_ROTATION);
@@ -653,19 +754,17 @@ void setup() {
   WiFi.onEvent(perfOnWiFiEvent);
   perfWifiBeginUs = perfNowUs();
 #endif
-  adminBegin();
+
   wifiManagerBegin();                                  // non-blocking: saved network (NVS) in the background
-  startWebServer();
-  startWebSocket();
-  startWifiSettingsWeb();                              // /api/wifi/* for /settings.html (admin PIN)
   wifiUi.begin(tft, touch, TFT_ROTATION);
   startFirebase();
+  game_results_detail::restore(prefs);
   resultsOnSaved(onResultSaved);
 #if DEBUG_MODE
   espNowPerfBeginResponder();                          // answers EspNowPerfTest pings (developer only)
   Serial.println("[PERF] DEBUG_MODE on: measurements print here. Keys: p = report, x = reset");
 #endif
-  Serial.println("Serial keys: w a s d = tilt, b = button, h = hand link, c/v = test cards, N = NFC retry, i = status");
+  Serial.println("Serial keys: w a s d = tilt, b = button, h = hand link, N = NFC retry, i = status");
 }
 
 void loop() {
@@ -679,6 +778,12 @@ void loop() {
   wifiManagerLoop();
   webServerLoop();
   firebaseLoop();
+  gatewayLoop();
+  if (registration.active() && (registration.expired(millis()) || !firebaseConnected() || !wsClientCount())) {
+    registrationEvent("SCAN_ERROR", registration.request, nullptr);
+    endRegistration();
+  }
+  manageConsole();
   resultsLoop();
   if (firebaseConnected() != game.firebaseConnected) {   // protocol §6 (b)
     game.firebaseConnected = firebaseConnected();
@@ -690,8 +795,16 @@ void loop() {
   }
 
   WsCommand c;
-  while (wsNextCommand(c, game)) handleCommand(c);
+  while (wsNextCommand(c, game)) {
+    if (firebaseConnected() && wsClientCount() && !wifiUi.active() && !registration.active()) handleCommand(c);
+    else wsSendAck(c, WS_INVALID_STATE);
+  }
   while (Serial.available()) handleKey((char)Serial.read());
+  if (game.state == GameState::IDLE && game.playerId[0] &&
+      (!wsClientCount() || !firebaseConnected() || millis()-scanAt > 60000)) {
+    game.playerId[0] = game.playerName[0] = pendingCard[0] = 0;
+    sendState();
+  }
   rfidLoop();
 
   const uint32_t now = millis();
@@ -705,9 +818,8 @@ void loop() {
   // Wi-Fi settings (administrators): they own the screen while open.
   if (wifiUi.active()) {
     if (wifiUi.loop(gameActive)) screenDirty = true;       // closed: redraw the game screen
-  } else if (!gameActive) {
-    if (wifiUi.longPressed()) wifiUi.open(false);          // anyone can ask; the admin PIN decides
-    else if (bootButtonHeld()) wifiUi.open(true);          // physical setup mode
+  } else if (!gameActive && !registration.active()) {
+    if (game.state != GameState::PAUSED && firebaseConnected() && wsClientCount() && wifiUi.longPressed()) wifiUi.open(false);
   }
   if (!wifiUi.active()) displayLoop();
 

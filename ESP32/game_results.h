@@ -36,6 +36,9 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#ifdef MANAGED_BOX
+#include <Preferences.h>
+#endif
 #include "firebase_link.h"
 #include "perf_metrics.h"     // DEBUG_MODE timings (no effect when DEBUG_MODE is 0)
 
@@ -49,7 +52,7 @@
 /** One finished game, as stored under /sessions/<sessionId> (protocol §8). */
 struct GameRecord {
   char sessionId[12] = "";     // "S-000124"
-  char playerId[24] = "";      // RFID UID, uppercase hex
+  char playerId[24] = "";      // stable player ID on managed consoles
   char playerName[24] = "";
   bool success = false;        // true = SUCCESS, false = TIMEOUT
   uint32_t durationSec = 0;    // active play only, pauses not counted
@@ -84,6 +87,35 @@ struct State {
   String lastError;
 };
 inline State &state() { static State s; return s; }
+
+#ifdef MANAGED_BOX
+// Bounded, versioned NVS blob. Write only when a game finishes or is confirmed.
+inline Preferences *&storage() { static Preferences *p = nullptr; return p; }
+inline void persist() {
+  State &s = state();
+  if (!storage()) return;
+  if (!s.count) { storage()->remove("pendingV1"); return; }
+  const size_t bytes = sizeof(GameRecord) * s.count;
+  if (storage()->putBytes("pendingV1", s.queue, bytes) != bytes)
+    Serial.println("[RESULTS] NVS full, pending games in RAM only");
+}
+inline void restore(Preferences &prefs) {
+  storage() = &prefs;
+  State &s = state();
+  if (!prefs.isKey("pendingV1")) return;
+  const size_t n = prefs.getBytesLength("pendingV1");
+  if (!n || n > sizeof(s.queue) || n % sizeof(GameRecord) ||
+      prefs.getBytes("pendingV1", s.queue, n) != n) return;
+  for (size_t i = 0; i < n/sizeof(GameRecord); ++i) {
+    GameRecord &r = s.queue[i];
+    r.sessionId[sizeof(r.sessionId)-1] = r.playerId[sizeof(r.playerId)-1] = r.playerName[sizeof(r.playerName)-1] = 0;
+    if (firebaseSessionPath(r.sessionId).isEmpty()) return;
+  }
+  s.count = n/sizeof(GameRecord);
+}
+#else
+inline void persist() {}
+#endif
 
 /* JSON text for a string: quotes, backslash and control characters escaped. */
 inline void appendJsonString(String &out, const char *s) {
@@ -155,9 +187,27 @@ inline void fail(const String &why) {
                 s.count ? s.queue[0].sessionId : "?", why.c_str(), (unsigned)(RESULTS_RETRY_MS / 1000));
 }
 
+#ifdef MANAGED_BOX
+inline void checkDeletion(bool ok, const String &payload) {
+  State &s = state();
+  if (s.step != Step::VERIFYING || !s.count) return;
+  if (!ok || payload != "true") { fail("read-back unavailable or conflict"); return; }
+  // A confirmed administrative deletion wins over a delayed retry.
+  for (uint8_t i=1; i<s.count; i++) s.queue[i-1] = s.queue[i];
+  s.count--;
+  persist();
+  s.step = Step::IDLE;
+  s.retryNow = true;
+}
+#endif
+
 inline void onRead(bool ok, const String &payload) {
   State &s = state();
   if (s.step != Step::VERIFYING || !s.count) return;
+#ifdef MANAGED_BOX
+  if ((!ok || payload == "null") && firebaseCanSend() &&
+      firebaseGet(String("/deletedSessions/")+s.queue[0].sessionId, checkDeletion)) return;
+#endif
   if (!ok) { fail("read-back failed: " + payload); return; }
   String why;
   if (!matches(s.queue[0], payload, why)) { fail("read-back " + why); return; }
@@ -167,6 +217,7 @@ inline void onRead(bool ok, const String &payload) {
   strlcpy(id, s.queue[0].sessionId, sizeof(id));
   for (uint8_t i = 1; i < s.count; i++) s.queue[i - 1] = s.queue[i];   // oldest first
   s.count--;
+  persist();
   s.step = Step::IDLE;
   s.savedCount++;
   s.retryNow = true;                              // next record (if any) right away
@@ -177,7 +228,13 @@ inline void onRead(bool ok, const String &payload) {
 inline void onWritten(bool ok, const String &payload) {
   State &s = state();
   if (s.step != Step::WRITING || !s.count) return;
+#ifndef MANAGED_BOX
   if (!ok) { fail("write failed: " + payload); return; }
+#else
+  // A previous attempt may have committed before the network dropped.
+  // Verify the immutable record even when a retry was refused.
+  if (!ok && !firebaseCanSend()) { fail("write unavailable"); return; }
+#endif
   if (!s.queue[0].perfWriteTimed) {
     s.queue[0].perfWriteTimed = true;
     PERF_RECORD_SINCE(PERF_FB_END_TO_WRITE_OK, s.queue[0].perfQueuedUs);
@@ -215,6 +272,7 @@ inline bool resultsEnqueue(const GameRecord &r) {
       s.queue[i] = r;
       s.queue[i].perfQueuedUs = queuedUs;
       s.queue[i].perfWriteTimed = writeTimed;
+      persist();
       s.retryNow = true;
       Serial.printf("[RESULTS] %s updated in the queue\n", r.sessionId);
       return true;
@@ -228,6 +286,7 @@ inline bool resultsEnqueue(const GameRecord &r) {
   s.queue[s.count].perfQueuedUs = PERF_NOW();
   s.queue[s.count].perfWriteTimed = false;
   s.count++;
+  persist();
   s.retryNow = true;
   Serial.printf("[RESULTS] %s queued for upload (%u in queue)\n", r.sessionId, s.count);
   return true;

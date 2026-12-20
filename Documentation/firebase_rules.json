@@ -1,16 +1,86 @@
 {
   "rules": {
+    ".read": false,
+    ".write": false,
     "unit_tests": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
         ".write": "auth != null && auth.uid === $uid"
       }
     },
+    "management": {
+      ".read": false,
+      ".write": false
+    },
+    "bridge": {
+      ".write": "auth != null && root.child('management/device').val() === auth.uid",
+      ".validate": "newData.hasChildren(['key','channel'])",
+      "key": {
+        ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/)"
+      },
+      "$other": {
+        ".validate": false
+      },
+      "channel": {
+        ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/)"
+      }
+    },
     "sessions": {
+      ".indexOn": [
+        "playerId",
+        "result"
+      ],
       "$sessionId": {
-        ".read": "auth != null && auth.uid === 'MI2oS1z6ZuZzELFnmX0GOK2eeBy1'",
-        ".write": "auth != null && auth.uid === 'MI2oS1z6ZuZzELFnmX0GOK2eeBy1' && $sessionId.matches(/^S-[0-9]{6}$/)",
-        ".validate": "$sessionId === 'S-000000' || (newData.hasChildren(['sessionId', 'playerId', 'playerName', 'result', 'durationSec', 'moves', 'wallHits', 'pauses']) && newData.child('sessionId').val() === $sessionId && (newData.child('result').val() === 'SUCCESS' || newData.child('result').val() === 'TIMEOUT'))"
+        ".read": "auth != null && root.child('management/device').val() === auth.uid && ($sessionId === 'S-000000' || $sessionId.matches(/^S-9[0-9]{5}$/) || root.child('grants').child($sessionId).exists())",
+        ".write": "auth != null && root.child('management/device').val() === auth.uid && $sessionId.matches(/^S-[0-9]{6}$/) && ($sessionId === 'S-000000' || (newData.exists() && !root.child('deletedSessions').child($sessionId).exists() && !data.exists() && ($sessionId.matches(/^S-9[0-9]{5}$/) || root.child('grants').child($sessionId).val() === newData.child('playerId').val())))",
+        ".validate": "$sessionId === 'S-000000' || newData.hasChildren(['sessionId','playerId','playerName','result','durationSec','moves','wallHits','pauses','level','mazeSize','mode','puzzle'])",
+        "sessionId": {
+          ".validate": "$sessionId === 'S-000000' || (newData.val() === $sessionId)"
+        },
+        "playerId": {
+          ".validate": "$sessionId === 'S-000000' || ($sessionId.matches(/^S-9[0-9]{5}$/) && newData.isString() && newData.val().matches(/^[0-9A-F]{8}$/)) || (!$sessionId.matches(/^S-9[0-9]{5}$/) && newData.isString() && newData.val().matches(/^[0-9a-f]{20}$/))"
+        },
+        "playerName": {
+          ".validate": "$sessionId === 'S-000000' || (newData.isString() && newData.val().length <= 23)"
+        },
+        "mode": {
+          ".validate": "$sessionId === 'S-000000' || (newData.val() === 'movement')"
+        },
+        "puzzle": {
+          ".validate": "$sessionId === 'S-000000' || (newData.val() === 'maze')"
+        },
+        "level": {
+          ".validate": "$sessionId === 'S-000000' || (newData.isNumber() && newData.val() >= 1 && newData.val() <= 3)"
+        },
+        "mazeSize": {
+          ".validate": "$sessionId === 'S-000000' || (newData.val() === 5)"
+        },
+        "result": {
+          ".validate": "$sessionId === 'S-000000' || (newData.val() === 'SUCCESS' || newData.val() === 'TIMEOUT')"
+        },
+        "endedAt": {
+          ".validate": "$sessionId === 'S-000000' || (newData.isNumber() && newData.val() <= now + 60000)"
+        },
+        "durationSec": {
+          ".validate": "$sessionId === 'S-000000' || (newData.isNumber() && newData.val() >= 0 && newData.val() % 1 === 0)"
+        },
+        "moves": {
+          ".validate": "$sessionId === 'S-000000' || (newData.isNumber() && newData.val() >= 0 && newData.val() % 1 === 0)"
+        },
+        "wallHits": {
+          ".validate": "$sessionId === 'S-000000' || (newData.isNumber() && newData.val() >= 0 && newData.val() % 1 === 0)"
+        },
+        "pauses": {
+          ".validate": "$sessionId === 'S-000000' || (newData.isNumber() && newData.val() >= 0 && newData.val() % 1 === 0)"
+        },
+        "$other": {
+          ".validate": "$sessionId === 'S-000000'"
+        }
+      }
+    },
+    "deletedSessions": {
+      "$sessionId": {
+        ".read": "auth != null && root.child('management/device').val() === auth.uid"
       }
     }
   }

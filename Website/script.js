@@ -51,7 +51,7 @@ const CONSOLE_HOST = PARAMS.get('console') ||
   (/^(localhost|127\.0\.0\.1|\[::1\])?$/.test(location.hostname) ? '' : location.host);
 
 const CONFIG = {
-  SIMULATION: PARAMS.has('sim') || !CONSOLE_HOST,
+  SIMULATION: PARAMS.has('sim') || (!CONSOLE_HOST && location.protocol !== 'https:'),
   /* Developer-only performance measurements (mentor feedback). Printed to the
    * browser's Developer Console only (F12 → Console); nothing on the page changes.
    * Turn on with http://<console-ip>/?debug  — or set this to true. Never on in
@@ -396,7 +396,7 @@ function createSimulatedConsole(maze) {
  *   - each attempt has a number; callbacks of an old socket are ignored */
 function createConsoleLink(handlers, sim) {
   let conn = null, open = false, attempt = 0, lastRx = 0;
-  const wsUrl = 'ws://' + CONSOLE_HOST + CONFIG.WS_PATH;
+  const wsUrl = (location.protocol === 'https:' ? 'wss://' + location.host : 'ws://' + CONSOLE_HOST) + CONFIG.WS_PATH;
 
   function connect() {
     const my = ++attempt;
@@ -879,7 +879,7 @@ function createDashboard(maze) {
   }
 
   function renderControls() {
-    const ready = connected && !awaitingState && !!st;
+    const ready = connected && !awaitingState && !!st && st.canControl !== false;
     const btns = { start: ui.btnStart, pause: ui.btnPause, resume: ui.btnResume, reset: ui.btnReset };
     const focusedWasEnabled = Object.values(btns).find((b) => b === document.activeElement && !b.disabled);
     btns.start.disabled = !(ready && st.state === 'IDLE' && st.playerId);

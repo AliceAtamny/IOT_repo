@@ -98,7 +98,7 @@ inline const char *tiltName(Tilt t) {
 /** Everything the `state` message carries. Empty strings are sent as null. */
 struct ConsoleState {
   GameState state = GameState::IDLE;
-  char playerId[24] = "";        // RFID UID in uppercase hex, "" = null
+  char playerId[24] = "";        // Stable player ID, "" = null
   char playerName[24] = "";      // "" = null
   char sessionId[12] = "";       // "S-000124", "" = null
   uint16_t timeLeft = 300;
@@ -120,6 +120,9 @@ struct ConsoleState {
 enum class WsCmd : uint8_t { START, PAUSE, RESUME, RESET };
 
 struct WsCommand {
+#ifdef MANAGED_BOX
+  uint32_t number;
+#endif
   uint32_t clientId;   // which browser sent it (the ack goes back to it)
   int32_t id;          // the website's counter, echoed in the ack
   WsCmd cmd;
@@ -141,11 +144,23 @@ inline const char *wsCmdName(WsCmd c) {
 #define WS_NO_PLAYER "NO_PLAYER"
 
 /* ---------- internals (not for direct use) ---------- */
+#ifdef MANAGED_BOX
+#include "gateway_channel.h"
+#endif
 namespace ws_link_detail {
 
 enum class InKind : uint8_t { CONNECTED, COMMAND, BAD_JSON, UNKNOWN_COMMAND };
 
-struct Inbox {              // copied by value through the FreeRTOS queue
+#ifdef MANAGED_BOX
+struct ManagementFrame { char data[640]; };
+inline QueueHandle_t &managementQueue() { static QueueHandle_t q = nullptr; return q; }
+#endif
+
+struct Inbox {  // copied by value through the FreeRTOS queue
+#ifdef MANAGED_BOX
+  uint32_t number;
+  char expected[24], session[12];
+#endif
   InKind kind;
   uint32_t clientId;
   int32_t id;
@@ -184,12 +199,30 @@ inline void onText(uint32_t clientId, const uint8_t *data, size_t len) {
   m.clientId = clientId;
   m.id = -1;
   JsonDocument doc;
-  if (len > 256 || deserializeJson(doc, (const char *)data, len) || !doc.is<JsonObject>()) {
+#ifdef MANAGED_BOX
+  const size_t limit = 639;
+#else
+  const size_t limit = 256;
+#endif
+  if (len > limit || deserializeJson(doc, (const char *)data, len) || !doc.is<JsonObject>()) {
     m.kind = InKind::BAD_JSON;                     // §5.2: id -1, cmd ""
     push(m);
     return;
   }
   if (doc["id"].is<int32_t>()) m.id = doc["id"].as<int32_t>();
+#ifdef MANAGED_BOX
+  if (doc["type"] == "manage" || (doc["type"] == "command" &&
+      (doc["cmd"] == "SCAN_CARD" || doc["cmd"] == "CANCEL_SCAN"))) {
+    ManagementFrame frame{};
+    memcpy(frame.data, data, len);
+    xQueueSend(managementQueue(), &frame, 0);
+    return;
+  }
+  if (!doc["expected"].is<const char *>() || !doc["session"].is<const char *>()) return;
+  m.number = doc["number"] | 0u;
+  strlcpy(m.expected, doc["expected"], sizeof(m.expected));
+  strlcpy(m.session, doc["session"], sizeof(m.session));
+#endif
   const char *type = doc["type"] | "";
   const char *cmd = doc["cmd"] | "";
   strlcpy(m.cmdText, cmd, sizeof(m.cmdText));
@@ -218,6 +251,13 @@ inline void onEvent(AsyncWebSocket *, AsyncWebSocketClient *client, AwsEventType
       break;
     case WS_EVT_DATA: {
       AwsFrameInfo *info = (AwsFrameInfo *)arg;
+#ifdef MANAGED_BOX
+      if (info->final && info->index == 0 && info->len == len && info->opcode == WS_BINARY) {
+        uint8_t plain[640];
+        if (gateway_channel::openFrame(data,len,plain)) onText(client->id(), plain, len-28);
+        memset(plain, 0, sizeof(plain));
+      }
+#else
       // The dashboard sends small single-frame text messages. Anything else is not valid JSON for us.
       if (info->final && info->index == 0 && info->len == len && info->opcode == WS_TEXT) {
         onText(client->id(), data, len);
@@ -228,6 +268,7 @@ inline void onEvent(AsyncWebSocket *, AsyncWebSocketClient *client, AwsEventType
         m.id = -1;
         push(m);
       }
+#endif
       break;
     }
     default:
@@ -245,8 +286,15 @@ inline bool sendDoc(JsonDocument &doc, uint32_t clientId = 0) {
     Serial.println("[WS] ERROR: message too long, not sent");
     return false;
   }
+#ifdef MANAGED_BOX
+  uint8_t frame[540];
+  if (!gateway_channel::seal(frame, buf, n)) return false;
+  if (clientId) return ws.binary(clientId, frame, n+28);
+  ws.binaryAll(frame, n+28);
+#else
   if (clientId) return ws.text(clientId, buf, n);
   ws.textAll(buf, n);
+#endif
   return true;
 }
 
@@ -367,6 +415,13 @@ inline bool wsNextCommand(WsCommand &out, const ConsoleState &current) {
       case InKind::COMMAND:
 #if WS_LINK_LOG
         Serial.printf("[WS] command %s (id %ld) from client #%u\n", wsCmdName(m.cmd), (long)m.id, (unsigned)m.clientId);
+#endif
+#ifdef MANAGED_BOX
+        out.number = m.number;
+        if (strcmp(current.playerId, m.expected) || strcmp(current.sessionId, m.session)) {
+          sendAckRaw(m.clientId, m.id, m.cmdText, "INVALID_STATE");
+          break;
+        }
 #endif
         out.clientId = m.clientId;
         out.id = m.id;

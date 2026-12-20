@@ -17,7 +17,7 @@
 #include "secrets_local.h"
 
 #ifndef ADMIN_PIN
-#define ADMIN_PIN "1234"            // define ADMIN_PIN in secrets_local.h; change it after installing
+#define ADMIN_PIN ""
 #define ADMIN_PIN_IS_DEFAULT 1
 #endif
 
@@ -40,7 +40,7 @@ inline void adminBegin() {
   else strlcpy(s().pin, ADMIN_PIN, sizeof(s().pin));
   p.end();
 #ifdef ADMIN_PIN_IS_DEFAULT
-  Serial.println("[ADMIN] WARNING: default admin PIN in use. Set ADMIN_PIN in secrets_local.h or change it in Settings.");
+  Serial.println("[ADMIN] WARNING: local PIN unavailable.");
 #endif
 }
 
@@ -56,7 +56,7 @@ inline uint32_t adminLockedSeconds() {
 /** Checks a PIN (safe from any task). Counts failures and locks out. */
 inline bool adminCheckPin(const char *pin) {
   using namespace admin_detail;
-  if (!pin || adminLockedSeconds()) return false;
+  if (!pin || !*pin || !s().pin[0] || adminLockedSeconds()) return false;
   portENTER_CRITICAL(&s().lock);
   const size_t a = strlen(pin), b = strlen(s().pin);
   uint8_t diff = a != b;

@@ -45,7 +45,10 @@
 #include "secrets_local.h"
 
 #ifndef WIFI_CONNECT_TIMEOUT_MS
-#define WIFI_CONNECT_TIMEOUT_MS 20000   // one connection attempt
+#define WIFI_CONNECT_TIMEOUT_MS 20000   // one connection attempt (all its tries together)
+#endif
+#ifndef WIFI_CONNECT_TRIES
+#define WIFI_CONNECT_TRIES 4            // many routers reject the ESP32's first try and accept the next
 #endif
 #ifndef WIFI_RETRY_MIN_MS
 #define WIFI_RETRY_MIN_MS 5000          // first automatic retry
@@ -152,6 +155,8 @@ struct State {
   char changeSsid[33] = "";
   WifiError lastError = WifiError::NONE;
   uint32_t attemptStart = 0, nextRetry = 0, retryDelay = WIFI_RETRY_MIN_MS;
+  uint8_t tries = 0;                             // WiFi.begin() calls in this attempt
+  uint32_t tryStart = 0; bool tryAgain = false;  // rejected: next try half a second later
   bool quiet = false;
   uint8_t parkChannel = 1, lastReportedChannel = 0;
   WifiChannelFn onChannel = nullptr;
@@ -204,11 +209,18 @@ inline void eraseSaved() {
   x.prefs.putBool("cfg", true);                    // do not fall back to the compiled defaults
 }
 
-inline void startAttempt(const Creds &c) {
+inline void beginTry(const Creds &c) {
   State &x = s();
   WiFi.disconnect(false, false);
   x.discFlag = false; x.discReason = 0;
   WiFi.begin(c.ssid, c.pass[0] ? c.pass : nullptr);
+  x.tryStart = millis(); x.tryAgain = false;
+  x.tries++;
+}
+inline void startAttempt(const Creds &c) {
+  State &x = s();
+  x.tries = 0;
+  beginTry(c);
   x.st = WifiState::CONNECTING;
   x.attemptStart = millis();
   Serial.printf("[WIFI] connecting to \"%s\"...\n", c.ssid);   // never the password
@@ -425,7 +437,6 @@ inline void wifiManagerLoop() {
   using namespace wifi_mgr_detail;
   State &x = s();
   if (!x.started) return;
-  const uint32_t now = millis();
 
   Requests r;
   portENTER_CRITICAL(&x.lock);
@@ -455,6 +466,11 @@ inline void wifiManagerLoop() {
     else x.scanning = true;
   }
 
+  // Read the clock only AFTER the requests above: they set attemptStart and
+  // apLastClientMs. An older value makes (now - start) wrap around to ~4 billion
+  // ms, and the new connection or hotspot "times out" at once.
+  const uint32_t now = millis();
+
   if (x.scanning) {
     const int16_t n = WiFi.scanComplete();
     if (n >= 0) { takeScanResults(n); WiFi.scanDelete(); x.scanning = false; if (x.st != WifiState::CONNECTED) parkRadio(); }
@@ -478,11 +494,16 @@ inline void wifiManagerLoop() {
         if (ch >= 1 && ch <= 13 && ch != x.parkChannel) { x.parkChannel = ch; x.prefs.putUChar("ch", ch); }
         Serial.printf("[WIFI] connected to \"%s\", IP %s, channel %u, %d dBm\n", x.saved.ssid,
                       WiFi.localIP().toString().c_str(), ch, WiFi.RSSI());
-      } else if (x.discFlag && x.discReason != WIFI_REASON_ASSOC_LEAVE && now - x.attemptStart > 300) {
-        x.discFlag = false;
-        attemptFailed(reasonToError(x.discReason));
       } else if (now - x.attemptStart > WIFI_CONNECT_TIMEOUT_MS) {
-        attemptFailed(WifiError::TIMEOUT);
+        attemptFailed(x.tryAgain ? reasonToError(x.discReason) : WifiError::TIMEOUT);
+      } else if (x.tryAgain) {
+        if (now - x.tryStart > 500) beginTry(x.isTrying ? x.trying : x.saved);
+      } else if (x.discFlag && x.discReason != WIFI_REASON_ASSOC_LEAVE && now - x.tryStart > 300) {
+        x.discFlag = false;
+        Serial.printf("[WIFI] try %u of %u rejected, reason %u (%s)\n", x.tries, WIFI_CONNECT_TRIES, x.discReason,
+                      WiFi.STA.disconnectReasonName((wifi_err_reason_t)x.discReason));
+        if (x.tries < WIFI_CONNECT_TRIES) { x.tryAgain = true; x.tryStart = now; }
+        else attemptFailed(reasonToError(x.discReason));
       }
       break;
     case WifiState::CONNECTED:

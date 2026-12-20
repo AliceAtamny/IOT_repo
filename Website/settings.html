@@ -1,10 +1,5 @@
 <!doctype html>
-<!--
-  IoT Escape Box · Settings (Group 6) · administrators only
-  Served by the console at http://<console-ip>/settings.html, also on the
-  setup hotspot (http://192.168.4.1/settings.html). Talks to /api/wifi/*
-  (ESP32/wifi_settings_web.h). Every request carries the admin PIN.
--->
+
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -38,97 +33,56 @@
   .msg[data-tone=ok] { color: #6ee7a8; } .msg[data-tone=warn] { color: var(--amber); } .msg[data-tone=err] { color: var(--coral); }
   .note { color: var(--faint); font-size: 14px; margin: 8px 0 0; }
   [hidden] { display: none !important; }
+  #registration { margin: 18px 0; padding: 16px; border: 1px solid var(--line-strong); border-radius: 14px; }
+  #registration select { padding: 12px; font: inherit; color: var(--text); background: var(--panel-solid); border: 1px solid var(--line-strong); border-radius: 12px; }
+  #registration output { color: var(--cyan); overflow-wrap: anywhere; }
+  #choices { display: grid; gap: 10px; }
+  #choices button { white-space: normal; overflow-wrap: anywhere; height: auto; }
 </style>
+<script defer src="registration.js"></script>
+<script defer src="settings.js"></script>
 </head>
 <body>
 <main class="settings">
-  <header class="row" style="justify-content: space-between">
-    <div><p class="eyebrow">IoT Escape Box</p><h1>Settings</h1></div>
-    <a class="back" href="./">← Mission Control</a>
-  </header>
-
-  <section class="panel" id="lockPanel" aria-labelledby="lockTitle">
-    <h2 id="lockTitle">Administrator</h2>
-    <p class="note" style="margin-top:0">Wi-Fi settings are for administrators. Enter the admin PIN.</p>
-    <form id="pinForm" class="row" autocomplete="off">
-      <div class="field" style="flex:1; margin:0">
-        <label for="pin">Admin PIN</label>
-        <input type="password" id="pin" inputmode="numeric" maxlength="8" autocomplete="off" required>
-      </div>
-      <button class="btn btn-start" type="submit" style="align-self:end">Unlock</button>
+  <a class="back" href="/">Return to game</a>
+  <h1>Escape Box</h1>
+  <section class="panel">
+    <h2 id="heading">Account &amp; Admin</h2>
+    <form id="login" hidden>
+      <label class="field">Email<input type="text" name="email" autocomplete="username" required></label>
+      <label class="field">Password<input type="password" name="password" autocomplete="current-password" required></label>
+      <button class="btn btn-start">Sign in</button>
     </form>
-    <p class="msg" id="pinMsg" role="status" aria-live="polite"></p>
-  </section>
-
-  <div id="admin" hidden>
-    <section class="panel" aria-labelledby="statusTitle">
-      <h2 id="statusTitle">Connection</h2>
-      <dl class="kv" aria-live="polite">
-        <dt>Status</dt><dd id="stState">—</dd>
-        <dt>Network</dt><dd id="stSsid">—</dd>
-        <dt>IP address</dt><dd id="stIp">—</dd>
-        <dt>Signal</dt><dd id="stRssi">—</dd>
-        <dt>Channel</dt><dd id="stChannel">—</dd>
-        <dt>Hotspot</dt><dd id="stHotspot">—</dd>
-      </dl>
-      <p class="msg" id="stMsg" role="status" aria-live="polite"></p>
-    </section>
-
-    <section class="panel" aria-labelledby="netTitle">
-      <h2 id="netTitle">Choose a network</h2>
-      <div class="row">
-        <button class="btn btn-ghost" id="scanBtn" type="button">Scan for networks</button>
-        <button class="btn btn-ghost" id="hiddenBtn" type="button">Hidden network</button>
-      </div>
-      <p class="msg" id="scanMsg" role="status" aria-live="polite"></p>
-      <ul class="nets" id="nets"></ul>
-
-      <form id="connectForm" autocomplete="off" hidden>
-        <div class="field">
-          <label for="ssid">Network name (SSID)</label>
-          <input type="text" id="ssid" maxlength="32" autocomplete="off" spellcheck="false" required>
-        </div>
-        <div class="field">
-          <label for="password">Password (leave empty for an open network)</label>
-          <input type="password" id="password" maxlength="63" autocomplete="new-password" spellcheck="false">
-          <label class="row" style="gap:8px; color:var(--muted)"><input type="checkbox" id="showPw"> Show password</label>
-        </div>
+    <form id="entry" hidden>
+      <input name="value" aria-labelledby="heading" autocomplete="off" maxlength="63" type="text">
+      <button class="btn btn-start">Continue</button>
+    </form>
+    <details id="registration" hidden>
+      <summary class="back">Add Player</summary>
+      <form id="addPlayer">
+        <label class="field">Player Name<input name="playerName" type="text" required maxlength="23" pattern="[ -~]{1,23}" autocomplete="off"></label>
+        <label class="field">Starting Level<select name="startingLevel">
+          <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+        </select></label>
+        <label class="field">Session Mode<select name="sessionMode">
+          <option value="automatic">Start on scan</option>
+          <option value="supervised">Wait for operator</option>
+        </select></label>
         <div class="row">
-          <button class="btn btn-start" type="submit">Connect</button>
-          <button class="btn btn-ghost" type="button" id="cancelBtn">Cancel attempt</button>
+          <button class="btn btn-start" type="button" id="scanCard">Scan Card</button>
+          <button class="btn btn-start" id="savePlayer" disabled>Save Player</button>
+          <button class="btn" type="button" id="cancelScan">Cancel</button>
         </div>
-        <p class="note">The new network is tried first and saved only if it connects. If it fails, the console goes back to the previous network.
-          If it succeeds the console gets a new address: join that network, then open <span class="mono" id="hostHint">escapebox.local</span> or scan the QR code on the console screen.</p>
+        <p class="msg"><output id="cardStatus" aria-live="polite">Use a new card with the console idle.</output></p>
       </form>
-      <p class="msg" id="connMsg" role="status" aria-live="polite"></p>
-    </section>
-
-    <section class="panel" aria-labelledby="hsTitle">
-      <h2 id="hsTitle">Setup hotspot</h2>
-      <p class="note" style="margin-top:0">A temporary Wi-Fi network named <b>EscapeBox-Setup</b> for setting up the console without a router.
-        Its password is shown only on the console's screen. It closes by itself after 10 minutes without a device, or 1 minute after a new network is saved.</p>
-      <div class="row"><button class="btn btn-ghost" id="hsBtn" type="button">Start hotspot</button></div>
-    </section>
-
-    <section class="panel" aria-labelledby="forgetTitle">
-      <h2 id="forgetTitle">Forget network</h2>
-      <p class="note" style="margin-top:0">Erases the saved network. The console goes offline until a new one is set; games still work offline.</p>
-      <div class="row"><button class="btn btn-reset" id="forgetBtn" type="button">Forget saved network</button></div>
-    </section>
-
-    <section class="panel" aria-labelledby="pinTitle">
-      <h2 id="pinTitle">Change admin PIN</h2>
-      <form id="newPinForm" class="row" autocomplete="off">
-        <div class="field" style="flex:1"><label for="newPin">New PIN (4-8 digits)</label>
-          <input type="password" id="newPin" inputmode="numeric" maxlength="8" pattern="[0-9]{4,8}" autocomplete="off" required></div>
-        <div class="field" style="flex:1"><label for="newPin2">Repeat</label>
-          <input type="password" id="newPin2" inputmode="numeric" maxlength="8" autocomplete="off" required></div>
-        <button class="btn btn-ghost" type="submit" style="align-self:end; margin-bottom:12px">Change PIN</button>
-      </form>
-      <p class="msg" id="newPinMsg" role="status" aria-live="polite"></p>
-    </section>
-  </div>
+    </details>
+    <div id="choices"></div>
+    <p class="msg" role="status" id="status"></p>
+    <div class="row">
+      <button class="btn" id="home">Refresh</button>
+      <button class="btn" id="logout">Sign out</button>
+    </div>
+  </section>
 </main>
-<script src="settings.js"></script>
 </body>
 </html>
