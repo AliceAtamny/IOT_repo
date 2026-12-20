@@ -2,6 +2,7 @@
 #include "secure_link.h"
 #include "player_admin.h"
 #include "wifi_settings_web.h"
+#include "offline_mode.h"      // local dashboard, only while the gateway is unreachable
 
 namespace gateway {
 static uint32_t lastSeq=0, sentAt=0;
@@ -15,6 +16,7 @@ inline void outgoingGame(JsonDocument &d) {
 }
 }
 inline void wsSendAck(const WsCommand &c,const char *reason=nullptr) {
+  if (c.clientId & offline::LOCAL_FLAG) { offlineSendAck(c,reason); PERF_RECORD_SINCE(PERF_WS_CMD_RX_TO_ACK,c.rxUs); return; }
   JsonDocument d;
   d["type"]="ack"; d["id"]=c.id; d["route"]=c.clientId;
   d["cmd"]=wsCmdName(c.cmd); d["ok"]=reason==nullptr;
@@ -23,12 +25,14 @@ inline void wsSendAck(const WsCommand &c,const char *reason=nullptr) {
   PERF_RECORD_SINCE(PERF_WS_CMD_RX_TO_ACK,c.rxUs);
 }
 inline void wsSendEvent(const char *event,const char *key=nullptr,const char *value=nullptr) {
+  offlineSendEvent(event,key,value);
   JsonDocument d;
   d["type"]="event"; d["event"]=event;
   if (key && value) d[key]=value;
   gateway::outgoingGame(d);
 }
 inline void wsSendState(const ConsoleState &s) {
+  offlineSendState(s);
   if (!gateway::open()) return;
   JsonDocument d;
   ws_link_detail::fillState(d,s);
@@ -99,6 +103,7 @@ inline void gatewayLoop(const ConsoleState &s) {
   }
 }
 inline bool wsNextCommand(WsCommand &out,const ConsoleState &) {
+  if (offlineNextCommand(out)) return true;          // local dashboard (offline mode only)
   if (!gateway::available || !gateway::open()) return false;
   gateway::available=false;
   out=gateway::authorized;

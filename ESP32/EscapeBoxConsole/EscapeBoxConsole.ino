@@ -32,6 +32,7 @@
 #include "admin_auth.h"
 #include "touch_xpt2046.h"
 #include "wifi_settings_ui.h"
+#include "offline_screen.h"
 #include "wifi_settings_web.h"
 
 #ifndef TFT_ROTATION
@@ -68,7 +69,8 @@ PN532_I2C pn532_i2c(Wire);
 PN532 nfc(pn532_i2c);
 bool nfcOk = false;
 TouchXpt2046 touch;                         // XPT2046 on the display PCB (T_CS = TOUCH_CS)
-WifiSettingsUi wifiUi;                      // Wi-Fi settings screens (administrators)
+WifiSettingsUi wifiUi;
+OfflineScreen offlineScreen;                // offline access details (BOOT button while offline)                      // Wi-Fi settings screens (administrators)
 const uint8_t BOOT_BUTTON_PIN = 0;          // the DevKit's BOOT button: hold 3 s = physical setup mode
 const uint32_t SETUP_HOLD_MS = 3000;
 uint32_t bootHeldSince = 0;
@@ -201,12 +203,15 @@ void drawMaze() {
 
 /* Bottom line: address and cloud (helps the facilitator during setup). */
 uint32_t linksKey() {
+  if (offlineActive()) return 2u + offlineDashboards();
   return isWiFiConnected() ? (uint32_t)WiFi.localIP() ^ (firebaseConnected() ? 1u : 0u) : 0;
 }
 void drawLinks() {
   shownLinks = linksKey();
   char text[52];
-  if (isWiFiConnected()) {
+  if (offlineActive()) {
+    snprintf(text, sizeof(text), "OFFLINE - local access: hold BOOT (%u)", offlineDashboards());
+  } else if (isWiFiConnected()) {
     snprintf(text, sizeof(text), "%s  Cloud %s", ADMIN_HOST, firebaseConnected() ? "OK" : "offline");
   } else {
     snprintf(text, sizeof(text), "WiFi not connected");
@@ -639,6 +644,7 @@ void setup() {
   wifiManagerBegin();                                  // non-blocking: saved network (NVS) in the background
   startWebSocket();
   wifiUi.begin(tft, touch, TFT_ROTATION);
+  offlineScreen.begin(tft, touch);
   resultsBegin();                                      // results saved before a reset / power cut (NVS)
   startFirebase();
   resultsOnSaved(onResultSaved);
@@ -677,6 +683,7 @@ void loop() {
 
   players::reader=nfcOk;
   gatewayLoop(game);
+  offlineLoop(game, gateway::open(), gameActive);       // local dashboard only while the gateway is unreachable
   if (!gameActive) players::sync();
   if (game.state==GameState::IDLE && (identifiedVersion!=players::generation || players::scan.token))
     clearIdentification();
@@ -694,13 +701,18 @@ void loop() {
   if (game.tilt != Tilt::NONE && millis() - tiltSince >= TILT_HOLD_MS) game.tilt = Tilt::NONE;
 
   // Wi-Fi settings (administrators): they own the screen while open.
-  if (wifiUi.active()) {
+  if (offlineScreen.active()) {
+    if (offlineScreen.loop()) screenDirty = true;
+  } else if (wifiUi.active()) {
     if (wifiUi.loop(gameActive)) screenDirty = true;       // closed: redraw the game screen
   } else if (!gameActive) {
     if (wifiUi.longPressed()) wifiUi.open(false);          // gateway requires sign-in
-    else if (bootButtonHeld()) wifiUi.open(true);          // physical setup mode
+    else if (bootButtonHeld()) {                           // physical access
+      if (offlineActive()) offlineScreen.open();           // offline: local access details
+      else wifiUi.open(true);                              // online: setup mode
+    }
   }
-  if (!wifiUi.active()) displayLoop();
+  if (!wifiUi.active() && !offlineScreen.active()) displayLoop();
 
   webSocketLoop(game);
 #if DEBUG_MODE

@@ -45,6 +45,12 @@ const PARAMS = new URLSearchParams(location.search);
 const LOCAL = location.protocol === 'file:' || (location.protocol === 'http:' &&
   /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname));
 const CONSOLE_HOST = location.host;
+/* OFFLINE MODE: the console serves this page itself, over plain http on its
+ * "EscapeBox-Offline" access point, only while the gateway is unreachable
+ * (ESP32/offline_mode.h). The page then talks to ws://<console>/ws and signs in
+ * with the 6-digit access code shown on the console (hold BOOT 3 s). */
+const OFFLINE_LOCAL = !LOCAL && location.protocol === 'http:';
+const OFFLINE_CODE_KEY = 'escapebox.offlineCode';
 
 const CONFIG = {
   SIMULATION: LOCAL,
@@ -392,7 +398,21 @@ function createSimulatedConsole(maze) {
  *   - each attempt has a number; callbacks of an old socket are ignored */
 function createConsoleLink(handlers, sim) {
   let conn = null, open = false, attempt = 0, lastRx = 0;
-  const wsUrl = 'wss://' + CONSOLE_HOST + CONFIG.WS_PATH;
+  const wsUrl = (OFFLINE_LOCAL ? 'ws://' : 'wss://') + CONSOLE_HOST + CONFIG.WS_PATH;
+  let offlineNoticeShown = false;
+
+  /* Offline mode: the access code from the console screen (kept for this tab only). */
+  function offlineCode() {
+    let code = '';
+    try { code = sessionStorage.getItem(OFFLINE_CODE_KEY) || ''; } catch (e) { /* storage blocked */ }
+    if (!/^\d{6}$/.test(code)) {
+      code = (window.prompt('Offline mode: enter the 6-digit access code shown on the console (hold its BOOT button for 3 seconds).') || '').trim();
+      if (!/^\d{6}$/.test(code)) return '';
+      try { sessionStorage.setItem(OFFLINE_CODE_KEY, code); } catch (e) { /* ignore */ }
+    }
+    return code;
+  }
+  function forgetOfflineCode() { try { sessionStorage.removeItem(OFFLINE_CODE_KEY); } catch (e) { /* ignore */ } }
 
   function connect() {
     const my = ++attempt;
@@ -423,12 +443,22 @@ function createConsoleLink(handlers, sim) {
       return null;
     }
     const openTimer = setTimeout(() => { if (ws.readyState !== WebSocket.OPEN) closed(); }, CONFIG.OPEN_TIMEOUT_MS);
-    ws.onopen = () => { clearTimeout(openTimer); opened(); };
+    ws.onopen = () => {
+      clearTimeout(openTimer);
+      if (OFFLINE_LOCAL) {                                // sign in before anything else
+        const code = offlineCode();
+        if (!code) { ws.close(); return; }
+        ws.send(JSON.stringify({ type: 'auth', code }));
+      }
+      opened();
+    };
     ws.onmessage = (e) => { const rxAt = Perf.on ? performance.now() : 0; if (typeof e.data === 'string') text(e.data, rxAt); };
     ws.onerror = () => { /* always followed by onclose */ };
     ws.onclose = (event) => {
       clearTimeout(openTimer);
-      if (event.code === 4401 || event.code === 4403) {
+      if (OFFLINE_LOCAL) {
+        if (event.code === 4401) forgetOfflineCode();      // wrong or missing code: ask again next time
+      } else if (event.code === 4401 || event.code === 4403) {
         location.replace('settings.html');
         return;
       }
@@ -463,6 +493,23 @@ function createConsoleLink(handlers, sim) {
     let msg;
     try { msg = JSON.parse(text); } catch (e) { console.warn('Ignored non-JSON game message'); return; }
     if (!msg || typeof msg.type !== 'string') return;
+    if (msg.type === 'auth') {                            // offline mode sign-in result
+      if (!msg.ok) {
+        forgetOfflineCode();
+        window.alert(msg.reason === 'LOCKED' ? `Too many wrong codes. Try again in ${msg.retryIn} s.`
+          : msg.reason === 'FULL' ? 'Two dashboards are already connected to the console.'
+          : 'Wrong access code. Check the code on the console screen (hold BOOT 3 s).');
+      }
+      return;
+    }
+    if (msg.type === 'offline' && msg.ended) {            // internet is back: use the normal dashboard
+      if (!offlineNoticeShown) {
+        offlineNoticeShown = true;
+        window.alert('The console is online again. Join your normal network and open the dashboard' +
+          (msg.origin ? ' at ' + msg.origin : '') + '.');
+      }
+      return;
+    }
     if (Perf.on) Perf.received(msg, rxAt);
     handlers.onMessage(msg);
     if (Perf.on) Perf.handled(msg, rxAt);
@@ -1078,7 +1125,10 @@ function drawStars() {
 
 /* ---------- 8. Boot ---------- */
 (async function boot() {
-  if (!CONFIG.SIMULATION) {
+  if (OFFLINE_LOCAL) {
+    const link = document.querySelector('.settings-link');   // accounts need the gateway
+    if (link) link.hidden = true;
+  } else if (!CONFIG.SIMULATION) {
     if (location.protocol !== 'https:') return location.replace('settings.html');
     try {
       const res = await fetch('/api/action', {
@@ -1101,7 +1151,10 @@ function drawStars() {
     { onOpen: dashboard.onOpen, onClose: dashboard.onClose, onMessage: dashboard.onMessage }, sim);
   dashboard.attach(link);
   if (sim) createSimPanel(sim);
-  else {
+  else if (OFFLINE_LOCAL) {
+    const badge = document.getElementById('simBadge');
+    badge.textContent = 'Offline mode (local)';
+  } else {
     document.getElementById('simBadge').hidden = true;
     // A role change or sign-out in another tab invalidates this page, including its result snapshot.
     if ('BroadcastChannel' in window) {

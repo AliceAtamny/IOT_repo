@@ -59,6 +59,12 @@
 #ifndef WIFI_AP_SSID
 #define WIFI_AP_SSID "EscapeBox-Setup"
 #endif
+#ifndef WIFI_FALLBACK_SSID
+#define WIFI_FALLBACK_SSID "EscapeBox-Offline"   // offline mode: local dashboard (offline_mode.h)
+#endif
+#ifndef WIFI_AP_BUSY_RETRY_MS
+#define WIFI_AP_BUSY_RETRY_MS 60000     // devices on our AP: try the router at most once a minute
+#endif
 #ifndef WIFI_AP_IDLE_TIMEOUT_MS
 #define WIFI_AP_IDLE_TIMEOUT_MS 600000  // setup AP closes after 10 min with no client
 #endif
@@ -100,6 +106,7 @@ struct WifiStatus {
   uint8_t scanCount = 0;
   uint32_t scanAgeMs = 0;       // since the last finished scan (UINT32_MAX = never)
   bool apActive = false;
+  bool apFallback = false;      // the offline-mode access point (no idle timeout)
   uint8_t apClients = 0;
   uint32_t apSecondsLeft = 0;
   IPAddress apIp;
@@ -142,6 +149,7 @@ struct Creds { char ssid[33] = ""; char pass[65] = ""; };
 
 struct Requests {                    // written by any task, taken by the loop
   bool scan = false, connect = false, forget = false, cancel = false, apOn = false, apOff = false;
+  bool fallbackOn = false, fallbackOff = false;
   Creds connectTo;
 };
 
@@ -162,7 +170,7 @@ struct State {
   bool scanning = false; uint32_t scanDoneMs = 0; bool scanEver = false;
   WifiNetwork nets[WIFI_SCAN_MAX]; uint8_t netCount = 0;
   // setup AP
-  bool apActive = false; char apPass[9] = ""; uint32_t apLastClientMs = 0, apStopAt = 0;
+  bool apActive = false; bool apFallback = false; char apPass[9] = ""; uint32_t apLastClientMs = 0, apStopAt = 0;
   // events (WiFi event task)
   volatile uint8_t discReason = 0; volatile bool discFlag = false;
   // cross-task
@@ -267,20 +275,25 @@ inline void attemptFailed(WifiError why) {
   scheduleRetry();
 }
 
-inline void startAp() {
+inline void startAp(bool fallback = false) {
   State &x = s();
-  if (x.apActive) { x.apLastClientMs = millis(); return; }
+  if (x.apActive) {
+    x.apLastClientMs = millis();
+    if (fallback && !x.apFallback) { x.apFallback = true; x.apStopAt = 0; }   // setup AP becomes the offline AP
+    return;
+  }
+  x.apFallback = fallback;
   snprintf(x.apPass, sizeof(x.apPass), "%08lu", (unsigned long)(esp_random() % 100000000UL));
   const uint8_t ch = WiFi.status() == WL_CONNECTED ? WiFi.channel() : x.parkChannel;
   WiFi.mode(WIFI_AP_STA);
-  if (!WiFi.softAP(WIFI_AP_SSID, x.apPass, ch, 0, 2)) {
+  if (!WiFi.softAP(fallback ? WIFI_FALLBACK_SSID : WIFI_AP_SSID, x.apPass, ch, 0, fallback ? 3 : 2)) {
     Serial.println("[WIFI] setup access point could not start");
     WiFi.mode(WIFI_STA);
     return;
   }
   x.apActive = true; x.apStopAt = 0; x.apLastClientMs = millis();
-  Serial.printf("[WIFI] setup access point \"%s\" on, http://%s/settings.html (password on the console screen)\n",
-                WIFI_AP_SSID, WiFi.softAPIP().toString().c_str());
+  Serial.printf("[WIFI] %s access point \"%s\" on, http://%s/ (password on the console screen)\n",
+                fallback ? "offline" : "setup", fallback ? WIFI_FALLBACK_SSID : WIFI_AP_SSID, WiFi.softAPIP().toString().c_str());
 }
 
 inline void stopAp() {
@@ -288,7 +301,7 @@ inline void stopAp() {
   if (!x.apActive) return;
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
-  x.apActive = false;
+  x.apActive = false; x.apFallback = false;
   memset(x.apPass, 0, sizeof(x.apPass));
   Serial.println("[WIFI] setup access point off");
 }
@@ -343,11 +356,12 @@ inline void updateSnapshot() {
   n.scanCount = x.netCount;
   n.scanAgeMs = x.scanEver ? millis() - x.scanDoneMs : UINT32_MAX;
   n.apActive = x.apActive;
+  n.apFallback = x.apFallback;
   if (x.apActive) {
     n.apClients = WiFi.softAPgetStationNum();
     n.apIp = WiFi.softAPIP();
     const uint32_t end = x.apStopAt ? x.apStopAt : x.apLastClientMs + WIFI_AP_IDLE_TIMEOUT_MS;
-    n.apSecondsLeft = (int32_t)(end - millis()) > 0 ? (end - millis()) / 1000 : 0;
+    n.apSecondsLeft = x.apFallback ? 0 : (int32_t)(end - millis()) > 0 ? (end - millis()) / 1000 : 0;
   }
   portENTER_CRITICAL(&x.lock);
   x.snap = n;
@@ -402,6 +416,18 @@ inline uint8_t wifiGetNetworks(WifiNetwork *out, uint8_t max) {
   portEXIT_CRITICAL(&s().lock);
   return n;
 }
+/** Offline mode: turn the "EscapeBox-Offline" access point on/off (offline_mode.h). */
+inline void wifiRequestFallbackAp(bool on) {
+  using namespace wifi_mgr_detail;
+  portENTER_CRITICAL(&s().lock);
+  if (on) { s().req.fallbackOn = true; s().req.fallbackOff = false; } else { s().req.fallbackOff = true; s().req.fallbackOn = false; }
+  portEXIT_CRITICAL(&s().lock);
+}
+/** Name of the access point that is on now ("" when off). */
+inline const char *wifiApSsid() {
+  using namespace wifi_mgr_detail;
+  return !s().apActive ? "" : s().apFallback ? WIFI_FALLBACK_SSID : WIFI_AP_SSID;
+}
 /** The setup AP's temporary password, for the console's OWN SCREEN only. */
 inline const char *wifiSetupApPassword() { return wifi_mgr_detail::s().apActive ? wifi_mgr_detail::s().apPass : ""; }
 
@@ -449,7 +475,9 @@ inline void wifiManagerLoop() {
   portEXIT_CRITICAL(&x.lock);
 
   if (r.apOn) startAp();
-  if (r.apOff) stopAp();
+  if (r.apOff && !x.apFallback) stopAp();          // the setup screen never closes the offline AP
+  if (r.fallbackOn) startAp(true);
+  if (r.fallbackOff && x.apFallback) stopAp();
   if (r.cancel && x.isTrying) attemptFailed(WifiError::OTHER);
   if (r.forget) {
     eraseSaved();
@@ -511,7 +539,10 @@ inline void wifiManagerLoop() {
       break;
     case WifiState::WAITING_RETRY:
       if (!x.hasSaved) { x.st = WifiState::NO_NETWORK; break; }
-      if ((int32_t)(now - x.nextRetry) >= 0 && !x.quiet && !x.scanning && !(x.apActive && WiFi.softAPgetStationNum() > 0))
+      // With devices on our access point, try the router at most once a minute:
+      // an attempt briefly moves the radio, but the gateway must come back.
+      if ((int32_t)(now - x.nextRetry) >= 0 && !x.quiet && !x.scanning &&
+          !(x.apActive && WiFi.softAPgetStationNum() > 0 && now - x.attemptStart < WIFI_AP_BUSY_RETRY_MS))
         startAttempt(x.saved);
       break;
     case WifiState::NO_NETWORK:
@@ -528,7 +559,7 @@ inline void wifiManagerLoop() {
   // setup AP lifetime
   if (x.apActive) {
     if (WiFi.softAPgetStationNum() > 0) x.apLastClientMs = now;
-    if ((x.apStopAt && (int32_t)(now - x.apStopAt) >= 0) || now - x.apLastClientMs > WIFI_AP_IDLE_TIMEOUT_MS) stopAp();
+    if (!x.apFallback && ((x.apStopAt && (int32_t)(now - x.apStopAt) >= 0) || now - x.apLastClientMs > WIFI_AP_IDLE_TIMEOUT_MS)) stopAp();
   }
 
   updateSnapshot();
