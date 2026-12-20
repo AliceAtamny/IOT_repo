@@ -42,8 +42,11 @@
 #include <HTTPClient.h>
 #include "secrets_local.h"
 #include "perf_metrics.h"     // DEBUG_MODE timings (no effect when DEBUG_MODE is 0)
+#include "session_id.h"
 
-#if !defined(FIREBASE_API_KEY) || !defined(FIREBASE_USER_EMAIL) || !defined(FIREBASE_USER_PASSWORD) || !defined(FIREBASE_DATABASE_URL)
+#ifdef ESCAPE_GATEWAY
+#include "device_setup.h"
+#elif !defined(FIREBASE_API_KEY) || !defined(FIREBASE_USER_EMAIL) || !defined(FIREBASE_USER_PASSWORD) || !defined(FIREBASE_DATABASE_URL)
 #error "Add FIREBASE_API_KEY, FIREBASE_USER_EMAIL, FIREBASE_USER_PASSWORD and FIREBASE_DATABASE_URL to secrets_local.h (see secrets_local.example.h)."
 #endif
 
@@ -92,7 +95,14 @@ struct State {
 inline State &state() { static State s; return s; }
 inline WiFiClientSecure &tls() { static WiFiClientSecure c; return c; }
 inline AsyncClientClass &client() { static AsyncClientClass c(tls()); return c; }
-inline UserAuth &userAuth() { static UserAuth u(FIREBASE_API_KEY, FIREBASE_USER_EMAIL, FIREBASE_USER_PASSWORD); return u; }
+inline UserAuth &userAuth() {
+#ifdef ESCAPE_GATEWAY
+  static UserAuth u(FIREBASE_API_KEY, deviceSetup::identity.email, deviceSetup::identity.password);
+#else
+  static UserAuth u(FIREBASE_API_KEY, FIREBASE_USER_EMAIL, FIREBASE_USER_PASSWORD);
+#endif
+  return u;
+}
 inline FirebaseApp &app() { static FirebaseApp a; return a; }
 inline RealtimeDatabase &db() { static RealtimeDatabase d; return d; }
 
@@ -310,8 +320,7 @@ inline bool firebaseCanSend() {
 /** Where a game's result is stored: "/sessions/S-000124". Returns "" when the
  *  id is not "S-" followed by 6 digits, so a bad id never writes elsewhere. */
 inline String firebaseSessionPath(const char *sessionId) {
-  if (!sessionId || strlen(sessionId) != 8 || sessionId[0] != 'S' || sessionId[1] != '-') return String();
-  for (int i = 2; i < 8; i++) if (!isdigit((unsigned char)sessionId[i])) return String();
+  if (!sessionIdValid(sessionId)) return String();     // "S-XXXXXXXX-NNNNNN" or the old "S-NNNNNN"
   return String(FIREBASE_SESSIONS_ROOT) + "/" + sessionId;
 }
 

@@ -13,3 +13,12 @@ ESP32/EspNowPerfTest/*.h
 
 # Local credentials
 secrets_local.h
+backend/node_modules/
+backend/.env*
+!backend/.env.example
+tools/.web-test/
+# Keys and certificates must never be in the repository
+*.pem
+*service-account*.json
+*-firebase-adminsdk-*.json
+__pycache__/

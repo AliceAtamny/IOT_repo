@@ -44,36 +44,4 @@ inline bool valid(const Directory &d) {
   }
   return true;
 }
-// Mutate a candidate only. Publish it after a successful NVS commit.
-inline const char *edit(Directory &d,const char *op,const char *id,const char *name,
-                        int level,const char *scan,const char *newId) {
-  int i=d.find(id);
-  if (!strcmp(op,"create")) {
-    if (*id || d.count==capacity) return "Directory full or invalid selection";
-    if (!validCard(scan)) return "Scan a card first";
-    i=d.count++;
-    d.rows[i]={};
-    strcpy(d.rows[i].id,newId);
-    d.rows[i].active=1;
-  } else if (i<0) return "Player missing. Refresh";
-  Profile &p=d.rows[i];
-  if (!strcmp(op,"create") || !strcmp(op,"save")) {
-    if (!validName(name)) return "Use 1-18 letters, digits, space or ._'-";
-    if (level<1 || level>3) return "Choose difficulty 1 to 3";
-    strcpy(p.name,name);
-    p.level=level;
-    if (*scan) {
-      int other=d.owner(scan);
-      if (!validCard(scan) || (other>=0 && other!=i)) return "Card already assigned";
-      strcpy(p.card,scan);
-    }
-  } else if (!strcmp(op,"revoke")) p.card[0]=0;
-  else if (!strcmp(op,"disable")) p.active=0;
-  else if (!strcmp(op,"enable")) p.active=1;
-  else if (!strcmp(op,"delete")) {
-    d.rows[i]=d.rows[--d.count];
-    d.rows[d.count]={};
-  } else return "Unknown operation";
-  return valid(d) ? nullptr : "Invalid profile or duplicate ID";
-}
 }

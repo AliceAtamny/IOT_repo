@@ -1,95 +1,154 @@
 <!doctype html>
-<!--
-  IoT Escape Box · Settings (Group 6) · administrators only
-  Served by the console at http://<console-ip>/settings.html, also on the
-  setup hotspot (http://192.168.4.1/settings.html). Talks to /api/wifi/*
-  (ESP32/wifi_settings_web.h). Every request carries the admin PIN.
--->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>Escape Box · Settings</title>
+<title>Escape Box · Account &amp; settings</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
-<style>
-  .settings { max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; display: grid; gap: 18px; }
-  .settings .panel { padding: 20px 22px; }
-  .settings h1 { margin: 0; font-size: 28px; }
-  .settings h2 { margin: 0 0 12px; font-size: 18px; color: var(--cyan); letter-spacing: .04em; }
-  .back { color: var(--cyan); text-decoration: none; font-weight: 600; }
-  .back:focus-visible, .settings button:focus-visible, .settings input:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
-  .field { display: grid; gap: 6px; margin: 12px 0; }
-  .field label { color: var(--muted); font-size: 14px; }
-  .settings select, .settings input[type=text], .settings input[type=password] {
-    font: inherit; font-size: 18px; padding: 12px 14px; border-radius: 12px; color: var(--text);
-    background: var(--panel-solid); border: 1px solid var(--line-strong); width: 100%; }
-  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-  .settings .btn { min-height: 48px; padding: 0 18px; }
-  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
-  .kv dt { color: var(--muted); } .kv dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
-  .nets { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
-  .nets button { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 12px; text-align: left;
-    min-height: 52px; padding: 0 16px; border-radius: 12px; border: 1px solid var(--line-strong); background: rgba(255,255,255,.04); cursor: pointer; }
-  .nets button[aria-pressed=true] { border-color: var(--cyan); background: rgba(92,211,255,.14); }
-  .bars { font-family: var(--mono); color: var(--cyan); white-space: nowrap; }
-  .msg { min-height: 1.5em; margin: 10px 0 0; }
-  .msg[data-tone=ok] { color: #6ee7a8; } .msg[data-tone=warn] { color: var(--amber); } .msg[data-tone=err] { color: var(--coral); }
-  .note { color: var(--faint); font-size: 14px; margin: 8px 0 0; }
-  [hidden] { display: none !important; }
-</style>
 </head>
 <body>
+<div class="space" aria-hidden="true"><div class="nebula"></div></div>
 <main class="settings">
-  <header class="row" style="justify-content: space-between">
-    <div><p class="eyebrow">IoT Escape Box</p><h1>Settings</h1></div>
-    <a class="back" href="./">← Mission Control</a>
+  <header class="row">
+    <div class="brand"><p class="eyebrow">IoT Escape Box</p><h1 id="title">Account &amp; settings</h1></div>
+    <a class="back" id="dashboard" href="./" hidden>Mission Control →</a>
+    <button class="btn btn-ghost" id="logout" hidden>Sign out</button>
   </header>
 
-  <section class="panel" id="lockPanel" aria-labelledby="lockTitle">
-    <h2 id="lockTitle">Administrator</h2>
-    <p class="note" style="margin-top:0">Wi-Fi settings are for administrators. Enter the admin PIN.</p>
-    <form id="pinForm" class="row" autocomplete="off">
-      <div class="field" style="flex:1; margin:0">
-        <label for="pin">Admin PIN</label>
-        <input type="password" id="pin" inputmode="numeric" maxlength="8" autocomplete="off" required>
+  <section id="lock" class="panel" aria-labelledby="loginTitle">
+    <h2 id="loginTitle">Sign in</h2>
+    <form id="login" method="post" hidden>
+      <label class="field">Email<input id="email" type="email" maxlength="63" autocomplete="username" required></label>
+      <label class="field">Password<input id="password" type="password" autocomplete="current-password" required></label>
+      <div class="row">
+        <button class="btn btn-start">Sign in</button>
+        <button class="btn btn-ghost" type="button" id="reset">Set or reset password</button>
       </div>
-      <button class="btn btn-start" type="submit" style="align-self:end">Unlock</button>
+      <p class="note">First visit? Enter your email and select Set or reset password.</p>
     </form>
-    <p class="msg" id="pinMsg" role="status" aria-live="polite"></p>
+    <p class="msg" id="loginMsg" role="status">Checking your session…</p>
   </section>
 
-  <div id="admin" hidden>
-    <section class="panel" aria-labelledby="playersTitle">
+  <div id="account" hidden>
+    <p class="note" id="identity"></p>
+    <nav class="row" id="sections" aria-label="Account sections">
+      <button data-tab="players" hidden>Players</button>
+      <button data-tab="users" hidden>Users &amp; roles</button>
+      <button data-tab="history" hidden>Game history</button>
+      <button data-tab="game" hidden>Game settings</button>
+      <button data-tab="wifi" hidden>Wi-Fi</button>
+      <button data-tab="audit" hidden>Audit log</button>
+    </nav>
+    <p class="msg" id="notice" role="status" aria-live="polite"></p>
+
+    <section class="panel" id="players" aria-labelledby="playersTitle" hidden>
       <h2 id="playersTitle">Players</h2>
-      <p class="note" id="directoryState"></p>
-      <div class="field"><label for="profile">Player</label>
-        <select id="profile"><option value="">New player</option></select>
-      </div>
-      <div class="field"><label for="profileName">Name · up to 18 characters</label>
-        <input id="profileName" type="text" autocomplete="off" maxlength="18">
-      </div>
-      <div class="field"><label for="difficulty">Difficulty</label>
-        <select id="difficulty"><option value="1">Standard · 5 min</option>
-          <option value="2">Advanced · 4 min</option><option value="3">Expert · 3 min</option></select>
+      <label class="field" id="profileLabel">Player<select id="profile"></select></label>
+      <div class="columns">
+        <label class="field">Name<input type="text" id="profileName" autocomplete="off" maxlength="18"></label>
+        <label class="field">Difficulty
+          <select id="difficulty"><option value="1">Standard</option>
+            <option value="2">Advanced</option><option value="3">Expert</option></select>
+        </label>
       </div>
       <p class="note" id="cardState"></p>
-      <p class="msg" role="status" id="playerMsg"></p>
       <div class="row" id="playerActions">
         <button class="btn btn-ghost" data-player="scan">Scan card</button>
-        <button class="btn btn-ghost" data-player="save">Confirm</button>
+        <button class="btn btn-start" data-player="save">Confirm</button>
+        <button class="btn btn-ghost" data-player="cancel">Cancel scan</button>
         <button class="btn btn-ghost" data-player="revoke">Revoke card</button>
         <button class="btn btn-ghost" data-player="toggle">Deactivate</button>
-        <button class="btn btn-ghost" data-player="delete">Delete</button>
-        <button class="btn btn-ghost" data-player="local" hidden>Keep local directory</button>
-        <button class="btn btn-ghost" data-player="cloud" hidden>Keep cloud directory</button>
-        <button class="btn btn-ghost" data-player="reload">Cancel / reload</button>
+        <button class="btn btn-reset" data-player="delete">Delete profile</button>
       </div>
     </section>
-    <section class="panel" aria-labelledby="statusTitle">
-      <h2 id="statusTitle">Connection</h2>
-      <dl class="kv" aria-live="polite">
+
+    <section class="panel" id="users" aria-labelledby="usersTitle" hidden>
+      <h2 id="usersTitle">Users &amp; roles</h2>
+      <label class="field">Account<select id="user"></select></label>
+      <form id="userForm" autocomplete="off">
+        <div class="columns">
+          <label class="field">Display name<input id="userName" type="text" maxlength="18" required></label>
+          <label class="field">Email<input id="userEmail" type="email" maxlength="63" required></label>
+          <label class="field">Role<select id="role">
+            <option value="player">Player</option>
+            <option value="facilitator">Facilitator</option>
+            <option value="admin">Admin</option>
+          </select></label>
+          <label class="field" id="linkLabel">Linked player<select id="link"></select></label>
+        </div>
+        <p id="roleHint" class="note"></p>
+        <fieldset id="permissions">
+          <legend>Permissions</legend>
+          <div class="checks">
+            <label><input type="checkbox" value="players"> Manage assigned players</label>
+            <label><input type="checkbox" value="sessions"> Control games and view assigned results</label>
+          </div>
+        </fieldset>
+        <fieldset id="assignments"><legend>Assigned players</legend><div id="assigned" class="checks"></div></fieldset>
+        <div class="row">
+          <button class="btn btn-start" id="saveUser">Create account</button>
+          <button class="btn btn-ghost" type="button" id="toggleUser">Deactivate</button>
+          <button class="btn btn-ghost" type="button" id="invite">Send password link</button>
+          <button class="btn btn-reset" type="button" id="deleteUser">Delete account</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel" id="history" aria-labelledby="historyTitle" hidden>
+      <h2 id="historyTitle">Game history &amp; player progress</h2>
+      <form id="filters" class="row">
+        <label class="field" id="historyLabel">Player
+          <select id="historyPlayer"><option value="">All players</option></select>
+        </label>
+        <label class="field">Result<select id="result"><option value="">All outcomes</option>
+          <option value="SUCCESS">Success</option><option value="TIMEOUT">Time out</option>
+        </select></label>
+        <label class="field">From<input id="historyFrom" type="date"></label>
+        <label class="field">To<input id="historyTo" type="date"></label>
+        <button class="btn btn-ghost">Apply filters</button>
+      </form>
+      <dl id="historyStats" class="stat-tiles" aria-live="polite"></dl>
+      <p class="note" id="historyNote">Saved games from Firebase. Games played offline appear here once the console has uploaded them; this view refreshes every 30 seconds.</p>
+      <figure class="chart" id="timeChart">
+        <figcaption>Completion time per game</figcaption>
+        <div class="plot"></div>
+        <p class="chart-key"><span class="key-dot"></span>Finished in time <span class="key-ring"></span>Time ran out (time limit shown)</p>
+      </figure>
+      <figure class="chart" id="countChart">
+        <figcaption>Moves and wall hits per game</figcaption>
+        <div class="plot"></div>
+        <p class="chart-key"><span class="key-line s1"></span>Moves <span class="key-line s2"></span>Wall hits</p>
+      </figure>
+      <div id="playerProgress" hidden>
+        <h3 class="subhead">Players</h3>
+        <table class="progress-table">
+          <thead><tr><th scope="col">Player</th><th scope="col">Games</th><th scope="col">Success rate</th><th scope="col">Best time</th></tr></thead>
+          <tbody id="playerRows"></tbody>
+        </table>
+      </div>
+      <h3 class="subhead">Games</h3>
+      <ol id="sessions" class="records"></ol>
+      <button class="btn btn-ghost" id="more" hidden>Load older sessions</button>
+    </section>
+
+    <section class="panel" id="game" aria-labelledby="gameTitle" hidden>
+      <h2 id="gameTitle">Game settings</h2>
+      <p class="note">Use 30–3600 seconds per difficulty. Changes apply to new games after the console syncs.</p>
+      <form id="timers">
+        <div class="columns">
+          <label class="field">Standard<input id="standard" type="number" min="30" max="3600" required></label>
+          <label class="field">Advanced<input id="advanced" type="number" min="30" max="3600" required></label>
+          <label class="field">Expert<input id="expert" type="number" min="30" max="3600" required></label>
+        </div>
+        <button class="btn btn-start">Save time limits</button>
+      </form>
+    </section>
+
+    <section class="panel" id="wifi" aria-labelledby="wifiTitle" hidden>
+      <h2 id="wifiTitle">Console Wi-Fi</h2>
+      <dl class="kv">
         <dt>Status</dt><dd id="stState">—</dd>
         <dt>Network</dt><dd id="stSsid">—</dd>
         <dt>IP address</dt><dd id="stIp">—</dd>
@@ -97,62 +156,38 @@
         <dt>Channel</dt><dd id="stChannel">—</dd>
         <dt>Hotspot</dt><dd id="stHotspot">—</dd>
       </dl>
-      <p class="msg" id="stMsg" role="status" aria-live="polite"></p>
-    </section>
-
-    <section class="panel" aria-labelledby="netTitle">
-      <h2 id="netTitle">Choose a network</h2>
+      <p class="msg" id="stMsg" role="status"></p>
       <div class="row">
-        <button class="btn btn-ghost" id="scanBtn" type="button">Scan for networks</button>
-        <button class="btn btn-ghost" id="hiddenBtn" type="button">Hidden network</button>
+        <button class="btn btn-ghost" id="scanBtn">Scan for networks</button>
+        <button class="btn btn-ghost" id="hiddenBtn">Hidden network</button>
       </div>
-      <p class="msg" id="scanMsg" role="status" aria-live="polite"></p>
+      <p class="msg" id="scanMsg" role="status"></p>
       <ul class="nets" id="nets"></ul>
-
-      <form id="connectForm" autocomplete="off" hidden>
-        <div class="field">
-          <label for="ssid">Network name (SSID)</label>
+      <form id="connectForm" method="post" autocomplete="off" hidden>
+        <label class="field">Network name (SSID)
           <input type="text" id="ssid" maxlength="32" autocomplete="off" spellcheck="false" required>
-        </div>
-        <div class="field">
-          <label for="password">Password (leave empty for an open network)</label>
-          <input type="password" id="password" maxlength="63" autocomplete="new-password" spellcheck="false">
-          <label class="row" style="gap:8px; color:var(--muted)"><input type="checkbox" id="showPw"> Show password</label>
-        </div>
+        </label>
+        <label class="field">Password (leave empty for an open network)
+          <input type="password" id="wifiPassword" minlength="8" maxlength="63" autocomplete="new-password" spellcheck="false">
+        </label>
         <div class="row">
-          <button class="btn btn-start" type="submit">Connect</button>
+          <button class="btn btn-start">Connect</button>
           <button class="btn btn-ghost" type="button" id="cancelBtn">Cancel attempt</button>
         </div>
-        <p class="note">The new network is tried first and saved only if it connects. If it fails, the console goes back to the previous network.
-          If it succeeds the console gets a new address: join that network, then open <span class="mono" id="hostHint">escapebox.local</span> or scan the QR code on the console screen.</p>
+        <p class="note">The console saves the new network after connecting. A network change may briefly disconnect the console.</p>
       </form>
-      <p class="msg" id="connMsg" role="status" aria-live="polite"></p>
+      <h2>Network access</h2>
+      <div class="row">
+        <button class="btn btn-ghost" id="hsBtn" disabled>Start hotspot</button>
+        <button class="btn btn-reset" id="forgetBtn">Forget saved network</button>
+      </div>
     </section>
 
-    <section class="panel" aria-labelledby="hsTitle">
-      <h2 id="hsTitle">Setup hotspot</h2>
-      <p class="note" style="margin-top:0">A temporary Wi-Fi network named <b>EscapeBox-Setup</b> for setting up the console without a router.
-        Its password is shown only on the console's screen. It closes by itself after 10 minutes without a device, or 1 minute after a new network is saved.</p>
-      <div class="row"><button class="btn btn-ghost" id="hsBtn" type="button">Start hotspot</button></div>
+    <section class="panel" id="audit" aria-labelledby="auditTitle" hidden>
+      <h2 id="auditTitle">Recent administrative actions</h2>
+      <ol id="entries" class="records"></ol>
     </section>
-
-    <section class="panel" aria-labelledby="forgetTitle">
-      <h2 id="forgetTitle">Forget network</h2>
-      <p class="note" style="margin-top:0">Erases the saved network. The console goes offline until a new one is set; games still work offline.</p>
-      <div class="row"><button class="btn btn-reset" id="forgetBtn" type="button">Forget saved network</button></div>
-    </section>
-
-    <section class="panel" aria-labelledby="pinTitle">
-      <h2 id="pinTitle">Change admin PIN</h2>
-      <form id="newPinForm" class="row" autocomplete="off">
-        <div class="field" style="flex:1"><label for="newPin">New PIN (4-8 digits)</label>
-          <input type="password" id="newPin" inputmode="numeric" maxlength="8" pattern="[0-9]{4,8}" autocomplete="off" required></div>
-        <div class="field" style="flex:1"><label for="newPin2">Repeat</label>
-          <input type="password" id="newPin2" inputmode="numeric" maxlength="8" autocomplete="off" required></div>
-        <button class="btn btn-ghost" type="submit" style="align-self:end; margin-bottom:12px">Change PIN</button>
-      </form>
-      <p class="msg" id="newPinMsg" role="status" aria-live="polite"></p>
-    </section>
+    <button class="btn btn-ghost" id="refresh">Refresh</button>
   </div>
 </main>
 <script src="settings.js"></script>

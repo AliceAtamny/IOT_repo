@@ -1,285 +1,693 @@
-/* =====================================================================
- * IoT Escape Box · Settings page · settings.js (administrators only)
- * Uses the console's /api/wifi/* endpoints (ESP32/wifi_settings_web.h).
- * The admin PIN is kept in memory only (never stored) and sent in the
- * X-Admin-Pin header. Wi-Fi passwords are sent once and never shown back.
- * ===================================================================== */
+/* Account & settings. The HTTPS gateway verifies the session and the caller's
+ * current access on every request. Credentials never enter browser storage. */
 'use strict';
 (function () {
-  const $ = (id) => document.getElementById(id);
-  let pin = '';
-  let pollTimer = null, scanTimer = null;
-  let lastChange = 'none';
+  const $ = id => document.getElementById(id);
+  const tabs = [...document.querySelectorAll('[data-tab]')];
+  const secure = location.protocol === 'https:';
+  const channel = secure && 'BroadcastChannel' in window ? new BroadcastChannel('escape-access') : null;
+  let user, section, busy = false, verifying = false;
+  let directory, accounts, settings, scan, scanTimer, wifiTimer, networkTimer;
+  const can = permission => user.role === 'admin' ||
+    (user.role === 'facilitator' && user.permissions.includes(permission));
 
-  function setMsg(el, text, tone) { el.textContent = text || ''; el.dataset.tone = tone || ''; }
+  function message(id, text = '', tone = '') {
+    $(id).textContent = text;
+    $(id).dataset.tone = tone;
+  }
+  const notice = (text, tone) => message('notice', text, tone);
+  const error = e => notice(e.message, 'err');
+  function clearFields() {
+    for (const input of document.querySelectorAll('input')) input.value = '';
+  }
+  function leave() {
+    clearFields();
+    document.body.replaceChildren();
+    location.replace('settings.html');
+  }
+  if (channel) channel.onmessage = leave;
+  window.addEventListener('pageshow', e => { if (e.persisted) leave(); });
+  window.addEventListener('pagehide', clearFields);
 
-  if (location.protocol === 'file:') {
-    setMsg($('pinMsg'), 'Open this page from the console (http://<console-ip>/settings.html).', 'warn');
+  async function post(path, data) {
+    if (!secure) throw new Error('Open the HTTPS site to sign in.');
+    const res = await fetch('/api/' + path, {
+      method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
+      cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
+    });
+    if (res.status === 401 && user) leave();
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || 'Request declined. Refresh and try again.');
+    return body;
   }
+  const api = (op, fields = {}) => post('action', { ...fields, op });
+  const change = (op, fields) => api(op, { ...fields, confirm: true });
+  const validName = name => /^[a-zA-Z0-9 ._'-]{1,18}$/.test(name) && /[a-zA-Z0-9]/.test(name);
+  const nameHint = 'Use 1–18 characters, including a letter or digit. Spaces, apostrophes, periods, underscores and hyphens are allowed.';
 
-  /** fetch with the PIN. Returns parsed JSON or throws {status, data}. */
-  async function api(path, method, form) {
-    const opts = { method: method || 'GET', headers: { 'X-Admin-Pin': pin }, cache: 'no-store' };
-    if (form) { opts.body = new URLSearchParams(form); }
-    let res;
-    try { res = await fetch(path, opts); } catch (e) { throw { status: 0, data: {} }; }
-    let data = {};
-    try { data = await res.json(); } catch (e) { /* not JSON */ }
-    if (!res.ok) throw { status: res.status, data };
-    return data;
+  async function sendLink(email) {
+    await post('reset', { email });
+    return 'If the account exists, check its inbox for a password link.';
   }
-
-  function handleAuthError(err) {
-    if (err.status === 401 || err.status === 429) {
-      lock(err.status === 429 || err.data.retryIn ? `Locked after too many wrong PINs. Try again in ${err.data.retryIn} s.`
-        : `Wrong PIN (${err.data.triesLeft} tries left).`, 'err');
-      return true;
-    }
-    return false;
-  }
-
-  // Keep the selected revision until explicitly reloaded. Other admins may edit concurrently.
-  let directory, scanToken = 0, checking = false, playerTimer, session = 0;
-  const action = key => document.querySelector('[data-player="' + key + '"]');
-  const current = () => directory?.players.find(p => p.id === $('profile').value);
-  const feedback = (msg, tone) => setMsg($('playerMsg'), msg, tone);
-  function renderPlayer() {
-    const p = current();
-    $('profileName').value = p?.name || '';
-    $('difficulty').value = p?.level || 1;
-    $('cardState').textContent = p ? p.id + (p.assigned ? ' · Card assigned' : ' · No card')
-      : 'Enter a name, select Scan card, tap the reader and confirm.';
-    action('scan').textContent = p?.assigned ? 'Replace card' : 'Scan card';
-    action('toggle').textContent = p?.active ? 'Deactivate' : 'Activate';
-    for (const key of ['toggle','delete','revoke']) action(key).hidden = !p || (key === 'revoke' && !p.assigned);
-    for (const key of ['local','cloud']) action(key).hidden = !directory.conflict;
-    feedback('');
-  }
-  function populate(d, id = '') {
-    directory = d;
-    $('profile').replaceChildren(new Option('New player', ''));
-    for (const p of d.players) $('profile').add(new Option(p.name + ' · ' + p.id.slice(-6)
-      + (p.active ? '' : ' · inactive'), p.id));
-    $('profile').value = d.players.some(p => p.id === id) ? id : '';
-    renderPlayer();
-  }
-  function playerError(err) {
-    if (!handleAuthError(err)) feedback(err.data?.error || err.message || 'Console unavailable', 'err');
-  }
-  async function readPlayers() {
-    const d = await api('/api/players?token=' + scanToken);
-    if (!d.players) throw new Error('Player directory unavailable');
-    return d;
-  }
-  async function monitorPlayers() {
-    if (checking || !pin) return;
-    const epoch = session;
+  async function authenticate(e) {
+    e.preventDefault();
+    if (!$('email').reportValidity()) return;
+    $('login').inert = true;
+    message('loginMsg', 'Please wait…');
     try {
-      const d = await readPlayers();
-      if (epoch !== session || checking) return;
-      $('directoryState').textContent = d.sync;
-      if (!directory) populate(d);
-      if (directory.version !== d.version) feedback('Directory changed. Reload before editing.', 'warn');
-      else if (scanToken && $('playerMsg').dataset.tone !== 'err') {
-        if (!d.mine) feedback('Scan expired. Scan again.', 'warn');
-        else if (d.captured) feedback('Card captured. Confirm to save.', 'ok');
-        else feedback(d.duplicate ? 'Card already assigned. Tap another card.' : 'Tap the card on the console within 45 seconds.', 'warn');
+      const email = $('email').value.trim();
+      if (e.target === $('reset')) {
+        $('password').value = '';
+        message('loginMsg', await sendLink(email), 'ok');
+      } else {
+        const pending = post('login', { email, password: $('password').value });
+        $('password').value = '';
+        const account = await pending;
+        channel?.postMessage('changed');
+        enter(account);
       }
-    } catch (err) { if (epoch === session) playerError(err); }
+    } catch (e) { message('loginMsg', e.message, 'err'); }
+    finally { $('login').inert = false; }
   }
-  $('profile').onchange = renderPlayer;
-  $('playerActions').onclick = async event => {
-    let op = event.target.dataset.player;
-    if (!op || checking || !pin) return;
-    const epoch = session, p = current(), id = p?.id || '';
-    if (op === 'toggle') op = p.active ? 'disable' : 'enable';
-    if (op === 'save' && !p) op = 'create';
-    const name = $('profileName').value.trim();
-    if (['save','scan','create'].includes(op) && (!/^[A-Za-z0-9 ._'-]{1,18}$/.test(name) || !/[A-Za-z0-9]/.test(name))) {
-      feedback('Enter 1–18 characters with at least one letter or digit.', 'err'); return;
-    }
-    if (['delete','revoke','disable'].includes(op) && !confirm(op + ' for ' + p.name + '?')) return;
-    if (['local','cloud'].includes(op) && !confirm('Keep the entire ' + op + ' directory and discard the other copy?')) return;
-    checking = true;
-    $('profile').disabled = true;
+  $('login').onsubmit = authenticate;
+  $('reset').onclick = authenticate;
+  $('logout').onclick = async () => {
+    $('account').hidden = true;
+    clearFields();
     try {
-      if (op === 'reload' && !scanToken) { const d = await readPlayers(); if (session === epoch) populate(d); return; }
-      if (op === 'reload') op = 'cancel';
-      const token = op === 'scan' ? scanToken || (crypto.getRandomValues(new Uint32Array(1))[0] || 1)
-        : ['save','create','cancel'].includes(op) ? scanToken : 0;
-      const req = await api('/api/players','POST',{ op, id, name, level: $('difficulty').value, version: directory.version, token });
-      for (let i = 0; i < 15 && session === epoch; ++i) {
-        await new Promise(resolve => setTimeout(resolve, 160));
-        const d = await readPlayers();
-        if (session !== epoch) return;
-        if (d.ticket !== req.ticket) continue;
-        if (d.error) { feedback(d.error, 'err'); return; }
-        scanToken = op === 'scan' ? token : 0;
-        feedback('');
-        if (!scanToken) {
-          populate(d, op === 'create' ? d.players.at(-1)?.id : id);
-          feedback(op === 'cancel' ? 'Cancelled' : 'Saved on console', 'ok');
-        }
-        return;
-      }
-      throw new Error('Response missed. Reload before retrying.');
-    } catch (err) { if (epoch === session) playerError(err); }
-    finally {
-      checking = false;
-      $('profile').disabled = !!scanToken;
-      if (scanToken) monitorPlayers();
+      await post('logout', {});
+      channel?.postMessage('changed');
+      leave();
+    } catch {
+      $('logout').textContent = 'Sign out failed · Retry';
     }
   };
 
-  function lock(message, tone) {
-    session++; clearInterval(playerTimer); scanToken = 0; directory = null;
-    $('profile').replaceChildren(); $('profile').disabled = false;
-    $('profileName').value = ''; $('cardState').textContent = ''; feedback('');
-    pin = '';
-    clearInterval(pollTimer); clearTimeout(scanTimer);
-    $('admin').hidden = true; $('lockPanel').hidden = false;
-    setMsg($('pinMsg'), message, tone);
-    $('pin').value = ''; $('pin').focus();
+  function enter(account) {
+    user = account;
+    const admin = user.role === 'admin', player = user.role === 'player';
+    $('lock').hidden = true;
+    $('account').hidden = $('logout').hidden = false;
+    $('dashboard').hidden = !can('sessions');
+    $('title').textContent = admin ? 'Admin panel' : player ? 'My account' : 'Facilitator panel';
+    $('identity').textContent = user.name || user.email || user.uid;
+    $('playersTitle').textContent = player ? 'My profile' : admin ? 'Players' : 'Assigned players';
+    $('historyLabel').hidden = player;
+    const access = {
+      players: player || can('players'), users: admin, history: player || can('sessions'),
+      game: admin, wifi: admin, audit: admin
+    };
+    for (const button of tabs) {
+      button.hidden = !access[button.dataset.tab];
+      button.onclick = () => open(button.dataset.tab);
+      if (button.dataset.tab === 'players' && player) button.textContent = 'My profile';
+    }
+    const first = tabs.find(t => !t.hidden);
+    $('refresh').hidden = !first;
+    if (first) open(first.dataset.tab);
+    else notice('Ask an administrator for player or session permissions.');
+    setInterval(verify, 30000);
   }
-
-  $('pinForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    pin = $('pin').value.trim();
-    $('pin').value = '';
-    setMsg($('pinMsg'), 'Checking…');
+  async function verify() {
+    if (verifying || !user) return;
+    verifying = true;
     try {
-      const st = await api('/api/wifi/status');
-      $('lockPanel').hidden = true; $('admin').hidden = false;
-      renderStatus(st);
-      clearInterval(pollTimer);
-      pollTimer = setInterval(refresh, 2000);
-      monitorPlayers(); clearInterval(playerTimer); playerTimer = setInterval(monitorPlayers, 1500);
-    } catch (err) {
-      if (!handleAuthError(err)) lock(err.status === 0 ? 'The console does not answer. Is this device on the same network?' : 'Error ' + err.status, 'err');
-    }
-  });
+      const current = await api('me');
+      // Role or assignment changes invalidate all previously rendered information.
+      const fields = ['uid', 'role', 'permissions', 'assigned', 'playerId'];
+      if (fields.some(k => JSON.stringify(current[k]) !== JSON.stringify(user[k]))) leave();
+    } catch { leave(); }
+    finally { verifying = false; }
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) verify(); });
 
-  async function refresh() {
-    try { renderStatus(await api('/api/wifi/status')); }
-    catch (err) {
-      if (handleAuthError(err)) return;
-      setMsg($('stMsg'), 'The console does not answer. If it just moved to another network, join that network and open http://escapebox.local/settings.html', 'warn');
+  // Serialize edits and view changes. A stale version must be explicitly refreshed.
+  async function task(fn) {
+    if (busy) return;
+    busy = $('account').inert = true;
+    notice('Working…');
+    try {
+      const result = await fn();
+      notice(result || '', result ? 'ok' : '');
+    } catch (e) { error(e); }
+    finally { busy = $('account').inert = false; }
+  }
+  function open(tab) {
+    task(async () => {
+      clearTimeout(wifiTimer);
+      clearTimeout(networkTimer);
+      $('wifiPassword').value = '';
+      if (scan) await stopScan();
+      section = tab;
+      for (const t of tabs) {
+        t.setAttribute('aria-pressed', String(t.dataset.tab === tab));
+        $(t.dataset.tab).hidden = true;
+      }
+      const loaders = { players: loadPlayers, users: loadUsers, history: loadHistory, audit: loadAudit, game: loadSettings, wifi: loadWifi };
+      const summary = await loaders[tab]();
+      $(tab).hidden = false;
+      return summary;
+    });
+  }
+  $('refresh').onclick = () => open(section);
+
+  // NFC scan results remain on the server. No card number enters the browser.
+  const action = key => document.querySelector('[data-player="' + key + '"]');
+  const current = () => directory.players.find(p => p.id === $('profile').value);
+  const label = p => p.name + ' · ' + p.id.slice(-6) + (p.active ? '' : ' · inactive');
+  function renderPlayer() {
+    const p = current();
+    const admin = user.role === 'admin', editable = can('players') && (admin || !!p);
+    $('profileLabel').hidden = user.role === 'player' || !directory.players.length;
+    $('profileName').value = p?.name || '';
+    $('difficulty').value = p?.level || 1;
+    $('profileName').disabled = $('difficulty').disabled = !editable;
+    $('profile').disabled = !!scan;
+    $('playerActions').hidden = !editable;
+    $('cardState').textContent = p
+      ? [p.id, p.active ? 'Active' : 'Inactive', p.assigned ? 'Card assigned' : 'No card'].join(' · ')
+      : admin ? 'Enter a name, select Scan card, tap the reader and confirm.' : 'No player profile available.';
+    action('scan').textContent = p?.assigned ? 'Replace card' : 'Scan card';
+    action('scan').hidden = !!scan;
+    action('cancel').hidden = !scan;
+    action('save').disabled = scan ? !scan.captured : !p;
+    action('toggle').textContent = p?.active ? 'Deactivate' : 'Activate';
+    action('toggle').hidden = !p || !!scan;
+    action('delete').hidden = !admin || !p || !!scan;
+    action('revoke').hidden = !p?.assigned || !!scan;
+  }
+  async function loadPlayers(id = '') {
+    directory = await api('players');
+    const sel = $('profile');
+    sel.replaceChildren();
+    if (user.role === 'admin') sel.add(new Option('New player', ''));
+    for (const p of directory.players) sel.add(new Option(label(p), p.id));
+    if (directory.players.some(p => p.id === id)) sel.value = id;
+    renderPlayer();
+  }
+  $('profile').onchange = () => { renderPlayer(); notice(); };
+
+  async function stopScan() {
+    clearTimeout(scanTimer);
+    await change('cancelScan');
+    scan = null;
+    $('profile').disabled = false;
+  }
+  function monitorScan(session) {
+    scanTimer = setTimeout(async () => {
+      if (scan !== session) return;
+      try {
+        const status = await api('scanStatus');
+        if (scan !== session) return;
+        if (status.captured) {
+          session.captured = true;
+          action('save').disabled = false;
+          notice('Card captured. Confirm to save.', 'ok');
+        } else {
+          if (status.duplicate) notice('This card is already assigned. Tap another card.', 'warn');
+          monitorScan(session);
+        }
+      } catch (e) { if (scan === session) error(e); }
+    }, 1000);
+  }
+  $('playerActions').onclick = event => {
+    let op = event.target.dataset.player;
+    if (!op) return;
+    const p = current(), id = p?.id || '', name = $('profileName').value.trim();
+    if (op === 'toggle') op = p.active ? 'disable' : 'enable';
+    if (op === 'save' && !p) op = 'create';
+    if (['scan', 'create', 'save'].includes(op) && !validName(name)) return notice(nameHint, 'err');
+    const prompts = {
+      revoke: 'Revoke this card?', disable: 'Deactivate this player?', delete: 'Delete this profile? Game history will be kept.',
+      save: scan && p?.assigned ? 'Replace the existing card and save changes?' : null
+    };
+    if (prompts[op] && !confirm(p.name + ' · ' + prompts[op])) return;
+    task(async () => {
+      if (op === 'scan') {
+        await change(op, { id });
+        scan = { captured: false };
+        $('profile').disabled = action('save').disabled = true;
+        for (const k of ['scan', 'revoke', 'toggle', 'delete']) action(k).hidden = true;
+        action('cancel').hidden = false;
+        monitorScan(scan);
+        return 'Tap the NFC card on the console.';
+      }
+      if (op === 'cancel') {
+        await stopScan();
+        renderPlayer();
+        return 'Scan cancelled.';
+      }
+      await change(op, { id, name, level: Number($('difficulty').value), version: directory.version, useScan: !!scan });
+      scan = null;
+      await loadPlayers(id);
+      return op === 'delete' ? 'Profile deleted. History retained.' : 'Player saved. The console will sync automatically.';
+    });
+  };
+
+  // User accounts and card profiles have independent lifetimes.
+  const selectedUser = () => accounts.users.find(a => a.uid === $('user').value);
+  const checked = id => [...$(id).querySelectorAll('input:checked')].map(input => input.value);
+  function renderRole() {
+    const role = $('role').value;
+    $('linkLabel').hidden = role !== 'player';
+    $('link').required = role === 'player';
+    $('permissions').hidden = $('assignments').hidden = role !== 'facilitator';
+    $('roleHint').textContent = {
+      admin: 'Admins can manage all accounts, profiles, game settings, Wi-Fi and history.',
+      facilitator: 'Choose permissions and assign the profiles this facilitator may manage.',
+      player: 'Players can see their own profile and results. Register the profile under Players first.'
+    }[role];
+  }
+  function renderUser() {
+    const a = selectedUser();
+    $('userName').value = a?.name || '';
+    $('userEmail').value = a?.email || '';
+    $('role').value = a?.role || 'player';
+    $('link').replaceChildren(new Option('Choose a player', ''));
+    $('assigned').replaceChildren();
+    for (const p of directory.players) {
+      const linked = accounts.users.some(other => other.playerId === p.id && other.uid !== a?.uid);
+      if ((p.active && !linked) || p.id === a?.playerId) $('link').add(new Option(label(p), p.id));
+      const row = document.createElement('label'), check = document.createElement('input');
+      check.type = 'checkbox';
+      check.value = p.id;
+      check.checked = !!a?.assigned?.includes(p.id);
+      row.append(check, ' ' + label(p));
+      $('assigned').append(row);
     }
+    if (!directory.players.length) $('assigned').textContent = 'Register a player first.';
+    $('link').value = a?.playerId || '';
+    for (const input of $('permissions').querySelectorAll('input')) input.checked = !!a?.permissions?.includes(input.value);
+    $('saveUser').textContent = a ? 'Save account' : 'Create account';
+    $('toggleUser').hidden = $('deleteUser').hidden = $('invite').hidden = !a;
+    $('toggleUser').textContent = a?.active ? 'Deactivate' : 'Activate';
+    renderRole();
+  }
+  async function loadUsers(uid = '', email = '') {
+    [accounts, directory] = await Promise.all([api('users'), api('players')]);
+    const list = $('user');
+    list.replaceChildren(new Option('New account', ''));
+    for (const a of accounts.users)
+      list.add(new Option(a.name + ' · ' + a.email + ' · ' + a.role + (a.active ? '' : ' · inactive'), a.uid));
+    list.value = accounts.users.find(a => a.uid === uid || a.email === email.toLowerCase())?.uid || '';
+    renderUser();
+  }
+  $('role').onchange = renderRole;
+  $('user').onchange = () => { renderUser(); notice(); };
+  $('invite').onclick = () => task(() => sendLink(selectedUser().email));
+  function userChange(op) {
+    const a = selectedUser(), creating = !a, toggle = op === 'toggle', deleting = op === 'userDelete';
+    const role = $('role').value;
+    const fields = toggle ? {
+      name: a.name, email: a.email, role: a.role, active: !a.active,
+      assigned: a.assigned || [], permissions: a.permissions || [], playerId: a.playerId || ''
+    } : {
+      name: $('userName').value.trim(), email: $('userEmail').value.trim(), role, active: a?.active ?? true,
+      assigned: role === 'facilitator' ? checked('assigned') : [],
+      permissions: role === 'facilitator' ? checked('permissions') : [],
+      playerId: role === 'player' ? $('link').value : ''
+    };
+    if (!deleting && !validName(fields.name)) return notice(nameHint, 'err');
+    const unlink = a?.playerId && (deleting || fields.playerId !== a.playerId);
+    const emailChange = !deleting && a && fields.email.toLowerCase() !== a.email;
+    const warning = unlink ? ' The linked profile will be deactivated and its card revoked.'
+      : a?.playerId && !fields.active ? ' The linked profile will be deactivated.' : '';
+    const verb = deleting ? 'Delete' : toggle ? fields.active ? 'Activate' : 'Deactivate' : creating ? 'Create' : 'Update';
+    const target = deleting ? a.email + '? History will be kept.' : fields.email + ' as ' + fields.role + '?';
+    const details = emailChange ? ' Changing email resets the password. Send a new link after saving.' : '';
+    if (!confirm(verb + ' ' + target + warning + details)) return;
+    task(async () => {
+      await change(deleting ? 'userDelete' : creating ? 'userCreate' : 'userSave', {
+        version: accounts.version, ...(creating ? {} : { uid: a.uid }), ...(deleting ? {} : fields)
+      });
+      if (a?.uid === user.uid) return leave();
+      await loadUsers(deleting ? '' : a?.uid, deleting ? '' : fields.email);
+      if (creating) return 'Account created. Select Send password link to invite the user.';
+      if (emailChange) return 'Account updated. Send a password link to the new address.' + warning;
+      if (deleting) return 'Account deleted. Game history retained.';
+      return 'Account saved.' + (toggle && a.playerId && fields.active ? ' Check the linked profile is active under Players.' : warning);
+    });
+  }
+  $('userForm').onsubmit = e => { e.preventDefault(); userChange('save'); };
+  $('toggleUser').onclick = () => userChange('toggle');
+  $('deleteUser').onclick = () => userChange('userDelete');
+
+  // Server-filtered records. Render untrusted data as plain text.
+  const time = at => at ? new Date(at).toLocaleString() : 'Time unavailable';
+  function record(list, title, lines) {
+    const row = document.createElement('li'), info = document.createElement('div');
+    const name = document.createElement('strong');
+    name.textContent = title;
+    info.append(name);
+    for (const line of lines) {
+      const detail = document.createElement('p');
+      detail.className = 'note';
+      detail.textContent = line;
+      info.append(detail);
+    }
+    row.append(info);
+    $(list).append(row);
+    return row;
+  }
+  /* ----- Game history & player progress (real data from Firebase /sessions,
+   * read through the gateway's history / historyStats operations) ----- */
+  let filters, cursor, olderLoaded = false, historyTimer;
+  const mmss = sec => Number.isFinite(sec) ? Math.floor(sec / 60) + ':' + String(Math.round(sec % 60)).padStart(2, '0') : '—';
+  const day = at => at ? new Date(at).toLocaleDateString() : 'no date';
+  const gameType = s => [s.puzzle === 'maze' ? 'Maze' : s.puzzle, s.mode === 'movement' ? 'movement' : s.mode, 'level ' + s.level]
+    .filter(Boolean).join(' · ');
+  const dateMs = (value, endOfDay) => {
+    if (!value) return undefined;
+    const [y, m, d] = value.split('-').map(Number);
+    return endOfDay ? new Date(y, m - 1, d, 23, 59, 59, 999).getTime() : new Date(y, m - 1, d).getTime();
+  };
+  function readFilters() {
+    const f = {};
+    const playerId = $('historyPlayer').value;
+    if (playerId && user.role !== 'player') f.playerId = playerId;
+    if ($('result').value) f.result = $('result').value;
+    const from = dateMs($('historyFrom').value, false), to = dateMs($('historyTo').value, true);
+    if (from !== undefined) f.from = from;
+    if (to !== undefined) f.to = to;
+    if (f.from !== undefined && f.to !== undefined && f.from > f.to) throw new Error('The From date must be before the To date.');
+    return f;
   }
 
+  function tile(label, value, detail) {
+    const box = document.createElement('div');
+    const dt = document.createElement('dt'); dt.textContent = label;
+    const dd = document.createElement('dd'); dd.textContent = value;
+    if (detail) { const small = document.createElement('small'); small.textContent = detail; dd.append(small); }
+    box.append(dt, dd);
+    return box;
+  }
+  function renderStats(st) {
+    const best = st.bestTime;
+    $('historyStats').replaceChildren(
+      tile('Total games', String(st.totalGames), st.totalGames ? st.successes + ' finished in time' : 'No games match'),
+      tile('Success rate', st.successRate === null ? '—' : Math.round(st.successRate * 100) + '%',
+        st.totalGames ? st.successes + ' of ' + st.totalGames + ' games' : ''),
+      tile('Best completion time', best ? mmss(best.durationSec) : '—', best ? best.playerName + ' · ' + day(best.endedAt) : 'No finished game yet'),
+      tile('Average per game', st.averageMoves === null ? '—' : st.averageMoves + ' moves',
+        st.averageWallHits === null ? '' : st.averageWallHits + ' wall hits' + (st.averageSuccessSec === null ? '' : ' · ' + mmss(st.averageSuccessSec) + ' when finished')));
+    $('historyNote').textContent = (st.truncated ? 'Only the newest 5000 sessions are counted. ' : '') +
+      'Saved games from Firebase. Games played offline appear here once the console has uploaded them; this view refreshes every 30 seconds.';
+    const rows = st.players.length > 1 && user.role !== 'player' ? st.players : [];
+    $('playerProgress').hidden = !rows.length;
+    $('playerRows').replaceChildren(...rows.map(p => {
+      const tr = document.createElement('tr');
+      for (const v of [p.playerName, String(p.games), Math.round(100 * p.successes / p.games) + '%', mmss(p.bestTimeSec)]) {
+        const td = document.createElement('td'); td.textContent = v; tr.append(td);
+      }
+      return tr;
+    }));
+    const games = st.series;
+    lineChart($('timeChart'), games, [{ name: 'Time', css: 'var(--series-1)', value: g => g.durationSec, text: mmss }],
+      g => g.result === 'SUCCESS', 'Completion time');
+    lineChart($('countChart'), games, [
+      { name: 'Moves', css: 'var(--series-1)', value: g => g.moves, text: String },
+      { name: 'Wall hits', css: 'var(--series-2)', value: g => g.wallHits, text: String }], () => true, 'Moves and wall hits');
+  }
+
+  /* Small SVG line chart (no library: the site works without a CDN). Thin 2 px
+   * lines, 8 px markers (hollow = time ran out), recessive grid, one y axis,
+   * crosshair + tooltip on hover and with the arrow keys. */
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  const el = (name, attrs, parent) => {
+    const n = document.createElementNS(SVGNS, name);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (parent) parent.append(n);
+    return n;
+  };
+  const niceMax = v => { const p = 10 ** Math.floor(Math.log10(Math.max(v, 1))); return [1, 2, 2.5, 5, 10].map(m => m * p).find(x => x >= v); };
+  function lineChart(fig, games, series, filled, title) {
+    const plot = fig.querySelector('.plot');
+    plot.replaceChildren();
+    fig.querySelector('.chart-key').hidden = !games.length;
+    if (!games.length) { const p = document.createElement('p'); p.className = 'note'; p.textContent = 'No games to show.'; plot.append(p); return; }
+    const W = 640, H = 220, L = 44, R = series.length > 1 ? 70 : 16, T = 10, B = 30;
+    const yMax = niceMax(Math.max(...series.flatMap(s => games.map(s.value))));
+    const x = i => games.length === 1 ? L + (W - L - R) / 2 : L + i * (W - L - R) / (games.length - 1);
+    const y = v => T + (H - T - B) * (1 - v / yMax);
+    const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', tabindex: '0',
+      'aria-label': `${title}, ${games.length} games from ${day(games[0].endedAt)} to ${day(games.at(-1).endedAt)}. Use the arrow keys to read each game; the list below has every value.` }, plot);
+    for (let k = 0; k <= 4; k++) {
+      const v = yMax * k / 4;
+      el('line', { class: 'grid', x1: L, x2: W - R, y1: y(v), y2: y(v) }, svg);
+      el('text', { class: 'axis-label', x: L - 6, y: y(v) + 4, 'text-anchor': 'end' }, svg).textContent = series[0].text(v);
+    }
+    const xl = (i, anchor) => { el('text', { class: 'axis-label', x: x(i), y: H - 8, 'text-anchor': anchor }, svg).textContent = day(games[i].endedAt); };
+    xl(0, games.length === 1 ? 'middle' : 'start');
+    if (games.length > 1) xl(games.length - 1, 'end');
+    for (const s of series) {
+      if (games.length > 1)
+        el('path', { class: 'series', stroke: s.css, d: games.map((g, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(s.value(g)).toFixed(1)).join('') }, svg);
+      if (games.length <= 60)                                   // markers only while they stay readable
+        games.forEach((g, i) => {
+          const hollow = !filled(g);
+          el('circle', { cx: x(i), cy: y(s.value(g)), r: 4, fill: hollow ? 'var(--chart-surface)' : s.css,
+            stroke: hollow ? s.css : 'var(--chart-surface)', 'stroke-width': 2 }, svg);
+        });
+      if (series.length > 1)                                    // direct label at the line end, in text ink
+        el('text', { class: 'end-label', x: x(games.length - 1) + 8, y: y(s.value(games.at(-1))) + 4 }, svg).textContent = s.name;
+    }
+    const hair = el('line', { class: 'crosshair', y1: T, y2: H - B, visibility: 'hidden' }, svg);
+    const tip = document.createElement('div');
+    tip.className = 'tip'; tip.hidden = true; tip.setAttribute('role', 'status');
+    plot.append(tip);
+    let at = -1;
+    function show(i) {
+      at = Math.max(0, Math.min(games.length - 1, i));
+      const g = games[at];
+      hair.setAttribute('x1', x(at)); hair.setAttribute('x2', x(at)); hair.setAttribute('visibility', 'visible');
+      tip.replaceChildren();
+      const head = document.createElement('div');
+      head.textContent = `${g.sessionId} · ${g.playerName} · ${day(g.endedAt)}`;
+      tip.append(head);
+      for (const s of series) {
+        const line = document.createElement('div');
+        const strong = document.createElement('strong'); strong.textContent = s.text(s.value(g));
+        line.append(strong, ' ' + s.name.toLowerCase());
+        tip.append(line);
+      }
+      const result = document.createElement('div');
+      result.textContent = g.result === 'SUCCESS' ? 'Finished in time' : 'Time ran out';
+      tip.append(result);
+      tip.hidden = false;
+      const box = svg.getBoundingClientRect(), px = x(at) / W * box.width;
+      tip.style.left = Math.min(Math.max(0, px + 12), Math.max(0, box.width - tip.offsetWidth)) + 'px';
+      tip.style.top = '8px';
+    }
+    function hide() { tip.hidden = true; hair.setAttribute('visibility', 'hidden'); }
+    svg.addEventListener('pointermove', e => {
+      const box = svg.getBoundingClientRect(), vx = (e.clientX - box.left) / box.width * W;
+      show(games.length === 1 ? 0 : Math.round((vx - L) / ((W - L - R) / (games.length - 1))));
+    });
+    svg.addEventListener('pointerleave', hide);
+    svg.addEventListener('blur', hide);
+    svg.addEventListener('keydown', e => {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); show(at < 0 ? games.length - 1 : at + (e.key === 'ArrowRight' ? 1 : -1)); }
+      if (e.key === 'Escape') hide();
+    });
+  }
+
+  async function historyPage(append) {
+    if (!append) {
+      filters = readFilters();
+      cursor = null; olderLoaded = false;
+      const stats = api('historyStats', filters);
+      $('sessions').replaceChildren();
+      renderStats(await stats);
+    } else olderLoaded = true;
+    $('more').hidden = true;
+    const d = await api('history', { ...filters, ...(cursor ? {cursor} : {}) });
+    cursor = d.cursor;
+    $('more').hidden = !cursor;
+    for (const s of d.sessions) {
+      const row = record('sessions', [s.sessionId, s.playerName, s.result === 'SUCCESS' ? 'Success' : 'Time out'].join(' · '), [
+        [time(s.endedAt), gameType(s), s.playerId].join(' · '),
+        [mmss(s.durationSec) + ' (' + s.durationSec + ' s)', s.moves + ' moves', s.wallHits + ' wall hits', s.pauses + ' pauses'].join(' · ')
+      ]);
+      if (user.role === 'admin') {
+        const button = document.createElement('button');
+        button.className = 'btn btn-reset';
+        button.textContent = 'Delete';
+        button.setAttribute('aria-label', 'Delete ' + s.sessionId);
+        button.onclick = () => {
+          if (!confirm('Permanently delete session ' + s.sessionId + ' for ' + s.playerName + '?')) return;
+          task(async () => {
+            await change('historyDelete', { sessionId: s.sessionId });
+            await historyPage(false);
+            return 'Session deleted.';
+          });
+        };
+        row.append(button);
+      }
+    }
+    if (!$('sessions').children.length) return cursor ? 'No matches on this page. Load older sessions.' : 'No matching sessions.';
+  }
+  async function loadHistory() {
+    if (user.role !== 'player') {
+      const d = await api('players');
+      const keep = $('historyPlayer').value;
+      $('historyPlayer').replaceChildren(new Option('All players', ''),
+        ...d.players.map(p => new Option(p.name + (p.active ? '' : ' (inactive)'), p.id)));
+      $('historyPlayer').value = d.players.some(p => p.id === keep) ? keep : '';
+    }
+    clearInterval(historyTimer);
+    historyTimer = setInterval(() => {           // offline games appear once the console has uploaded them
+      if (section !== 'history' || document.hidden || busy || olderLoaded) return;
+      historyPage(false).catch(() => {});
+    }, 30000);
+    return historyPage(false);
+  }
+  $('filters').onsubmit = e => { e.preventDefault(); task(() => historyPage(false)); };
+  $('more').onclick = () => task(() => historyPage(true));
+
+  async function loadAudit() {
+    const d = await api('audit');
+    $('entries').replaceChildren();
+    for (const a of d.entries) record('entries', [a.op, a.target].filter(Boolean).join(' · '), [[time(a.at), a.status].filter(Boolean).join(' · '), 'By ' + a.uid]);
+    if (!d.entries.length) return 'No actions logged yet.';
+  }
+  const levels = ['standard', 'advanced', 'expert'];
+  async function loadSettings() {
+    settings = await api('settings');
+    for (const key of levels) $(key).value = settings[key];
+  }
+  $('timers').onsubmit = e => {
+    e.preventDefault();
+    if (!confirm('Update the time limits for future sessions?')) return;
+    task(async () => {
+      const fields = { version: settings.version };
+      for (const key of levels) fields[key] = Number($(key).value);
+      await change('settingsSave', fields);
+      await loadSettings();
+      return 'Time limits saved.';
+    });
+  };
+
+  // Poll only while the Wi-Fi panel is open. The console may temporarily lose
+  // its upstream link while testing a new network, so refresh after failures.
   function bars(rssi) {
     const n = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1;
     return '▮'.repeat(n) + '▯'.repeat(4 - n) + ` ${rssi} dBm`;
   }
-
-  function renderStatus(st) {
-    const label = { 'connected': 'Connected', 'connecting': 'Connecting…', 'offline (retrying)': 'Offline', 'no network': 'No network saved' }[st.state] || st.state;
-    $('stState').textContent = label;
-    $('stSsid').textContent = st.ssid || '—';
-    $('stIp').textContent = st.ip || '—';
-    $('stRssi').textContent = st.connected ? bars(st.rssi) : '—';
-    $('stChannel').textContent = st.channel ? `${st.channel} (the hand module follows automatically)` : '—';
-    $('stHotspot').textContent = st.hotspot
-      ? `${st.hotspotSsid} on · ${st.hotspotClients} connected · closes in ${Math.floor(st.hotspotSecondsLeft / 60)}:${String(st.hotspotSecondsLeft % 60).padStart(2, '0')}`
-      : 'off';
-    $('hsBtn').textContent = st.hotspot ? 'Stop hotspot' : 'Start hotspot';
-    $('hsBtn').dataset.on = st.hotspot ? '1' : '0';
-    $('hostHint').textContent = (st.hostname || 'escapebox') + '.local';
-    let note = '';
-    if (!st.connected && st.error) note = 'Last error: ' + st.error;
-    if (!st.connected && st.quiet) note = 'Reconnecting is paused while a game is running.';
-    else if (st.state === 'offline (retrying)' && st.retryInSec) note += (note ? ' · ' : '') + `retry in ${st.retryInSec} s`;
-    setMsg($('stMsg'), note, note ? 'warn' : '');
-
-    if (st.change !== lastChange) {
-      if (st.change === 'trying') setMsg($('connMsg'), `Connecting to “${st.changeSsid}”… (up to 20 s)`, 'warn');
-      if (st.change === 'success') setMsg($('connMsg'), `Connected to “${st.changeSsid}” and saved. New address: ${st.ip}`, 'ok');
-      if (st.change === 'failed') setMsg($('connMsg'), `Could not connect to “${st.changeSsid}”: ${st.error}. ${st.savedSsid ? 'The previous network “' + st.savedSsid + '” is kept.' : 'No network is saved; games still work offline.'}`, 'err');
-      lastChange = st.change;
+  async function pollWifi() {
+    try {
+      const st = await api('wifiStatus');
+      if (section !== 'wifi') return;
+      $('stState').textContent = st.state || (st.connected ? 'Connected' : 'Offline');
+      $('stSsid').textContent = st.ssid || '—';
+      $('stIp').textContent = st.ip || '—';
+      $('stRssi').textContent = st.connected && st.rssi ? bars(st.rssi) : '—';
+      $('stChannel').textContent = st.channel || '—';
+      $('stHotspot').textContent = st.hotspot ? 'On' : 'Off';
+      $('hsBtn').disabled = false;
+      $('hsBtn').textContent = st.hotspot ? 'Stop hotspot' : 'Start hotspot';
+      $('hsBtn').dataset.on = st.hotspot ? '1' : '0';
+      const changes = {
+        trying: 'Testing the new network…', success: 'Saved the new network.',
+        failed: 'Could not connect. Check the password and try again.'
+      };
+      message('stMsg', st.networkError || changes[st.change] || '', st.networkError || st.change === 'failed' ? 'warn' : '');
+    } catch (e) {
+      $('hsBtn').disabled = true;
+      $('stState').textContent = 'Unavailable';
+      message('stMsg', e.message + ' Retrying…', 'warn');
+    } finally {
+      if (section === 'wifi') wifiTimer = setTimeout(pollWifi, 4000);
     }
   }
-
-  /* ----- scan ----- */
-  $('scanBtn').addEventListener('click', async () => {
-    try {
-      await api('/api/wifi/scan', 'POST', {});
-      setMsg($('scanMsg'), 'Scanning… (about 3 seconds)', 'warn');
-      const asked = Date.now();
-      const poll = async () => {
-        try {
-          const r = await api('/api/wifi/networks');
-          if (r.scanning || r.ageSec === null || r.ageSec * 1000 > Date.now() - asked + 1000) { scanTimer = setTimeout(poll, 700); return; }
-          renderNets(r.networks);
-        } catch (err) { if (!handleAuthError(err)) setMsg($('scanMsg'), 'Scan failed: the console does not answer.', 'err'); }
-      };
-      scanTimer = setTimeout(poll, 1500);
-    } catch (err) { if (!handleAuthError(err)) setMsg($('scanMsg'), 'Scan failed.', 'err'); }
-  });
-
+  function loadWifi() {
+    $('nets').replaceChildren();
+    message('scanMsg');
+    $('connectForm').hidden = true;
+    return pollWifi();
+  }
+  function showForm(ssid, fixed, secure) {
+    $('connectForm').hidden = false;
+    $('ssid').value = ssid; $('ssid').readOnly = fixed;
+    $('wifiPassword').value = '';
+    $('wifiPassword').placeholder = secure === false ? 'open network: no password' : '';
+    (fixed ? $('wifiPassword') : $('ssid')).focus();
+  }
   function renderNets(list) {
     const ul = $('nets');
     ul.replaceChildren();
-    setMsg($('scanMsg'), list.length ? `${list.length} network${list.length > 1 ? 's' : ''} found. Choose one:` : 'No networks found. Use “Hidden network” or scan again.', list.length ? '' : 'warn');
-    list.forEach((n) => {
+    message('scanMsg', list.length ? 'Choose a network.' : 'No networks found. Try a hidden network or scan again.');
+    list.forEach(n => {
       const li = document.createElement('li');
       const b = document.createElement('button');
-      b.type = 'button';
       b.setAttribute('aria-pressed', 'false');
       const name = document.createElement('span'); name.textContent = n.ssid + (n.secure ? '  🔒' : '  (open)');
       const sig = document.createElement('span'); sig.className = 'bars'; sig.textContent = bars(n.rssi);
       b.append(name, sig);
-      b.addEventListener('click', () => {
-        ul.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', 'false'));
+      b.onclick = () => {
+        ul.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', 'false'));
         b.setAttribute('aria-pressed', 'true');
         showForm(n.ssid, true, n.secure);
-      });
+      };
       li.append(b); ul.append(li);
     });
   }
-
-  function showForm(ssid, fixed, secure) {
-    $('connectForm').hidden = false;
-    $('ssid').value = ssid; $('ssid').readOnly = fixed;
-    $('password').value = '';
-    $('password').placeholder = secure === false ? 'open network: no password' : '';
-    (fixed ? $('password') : $('ssid')).focus();
-  }
-  $('hiddenBtn').addEventListener('click', () => showForm('', false, true));
-  $('showPw').addEventListener('change', (e) => { $('password').type = e.target.checked ? 'text' : 'password'; });
-
-  $('connectForm').addEventListener('submit', async (e) => {
+  $('scanBtn').onclick = () => task(async () => {
+    clearTimeout(networkTimer);
+    await change('wifiScan');
+    message('scanMsg', 'Scanning…');
+    const asked = Date.now();
+    const poll = async () => {
+      if (section !== 'wifi') return;
+      try {
+        const r = await api('wifiNetworks');
+        if (Date.now() - asked > 25000) throw new Error('Scan timed out. Try again.');
+        if (r.scanning || r.scanAgeMs === null || r.scanAgeMs > Date.now() - asked + 1000 || r.ageSec === null ||
+            r.ageSec * 1000 > Date.now() - asked + 1000) networkTimer = setTimeout(poll, 1000);
+        else renderNets(r.networks);
+      } catch (e) { message('scanMsg', e.message, 'err'); }
+    };
+    networkTimer = setTimeout(poll, 1000);
+  });
+  $('hiddenBtn').onclick = () => showForm('', false, true);
+  $('connectForm').onsubmit = e => {
     e.preventDefault();
-    const ssid = $('ssid').value, password = $('password').value;
-    if (password.length > 0 && password.length < 8) { setMsg($('connMsg'), 'The password must be 8-63 characters (or empty for an open network).', 'err'); return; }
-    try {
-      await api('/api/wifi/connect', 'POST', { ssid, password });
-      $('password').value = ''; $('showPw').checked = false; $('password').type = 'password';
-      lastChange = 'none';
-      setMsg($('connMsg'), `Connecting to “${ssid}”… (up to 20 s)`, 'warn');
-    } catch (err) { if (!handleAuthError(err)) setMsg($('connMsg'), err.data.error || 'Could not start the connection.', 'err'); }
+    const ssid = $('ssid').value;
+    if (!confirm('Switch the console to “' + ssid + '”? It may briefly go offline.')) return;
+    task(async () => {
+      const pending = change('wifiConnect', { ssid, password: $('wifiPassword').value });
+      $('wifiPassword').value = '';
+      await pending;
+      return 'Connecting…';
+    });
+  };
+  $('cancelBtn').onclick = () => task(async () => {
+    $('wifiPassword').value = '';
+    await change('wifiCancel');
+    return 'Attempt cancelled.';
   });
-  $('cancelBtn').addEventListener('click', async () => {
-    try { await api('/api/wifi/cancel', 'POST', {}); setMsg($('connMsg'), 'Attempt cancelled: back to the previous network.', 'warn'); }
-    catch (err) { handleAuthError(err); }
-  });
-
-  /* ----- hotspot, forget, PIN ----- */
-  $('hsBtn').addEventListener('click', async () => {
+  $('hsBtn').onclick = () => {
     const on = $('hsBtn').dataset.on !== '1';
-    try { await api('/api/wifi/hotspot', 'POST', { on: on ? '1' : '0' }); setMsg($('stMsg'), on ? 'Hotspot starting. The password is on the console screen.' : 'Hotspot stopping.', 'ok'); }
-    catch (err) { handleAuthError(err); }
-  });
-  $('forgetBtn').addEventListener('click', async () => {
-    if (!confirm('Forget the saved network? The console goes offline until a new network is set.')) return;
-    try { await api('/api/wifi/forget', 'POST', {}); setMsg($('connMsg'), 'Saved network forgotten.', 'ok'); }
-    catch (err) { handleAuthError(err); }
-  });
-  $('newPinForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const a = $('newPin').value, b = $('newPin2').value;
-    if (!/^\d{4,8}$/.test(a)) { setMsg($('newPinMsg'), 'Use 4-8 digits.', 'err'); return; }
-    if (a !== b) { setMsg($('newPinMsg'), 'The two PINs are different.', 'err'); return; }
-    try { await api('/api/admin/pin', 'POST', { newPin: a }); pin = a; $('newPin').value = $('newPin2').value = ''; setMsg($('newPinMsg'), 'PIN changed (screen and website).', 'ok'); }
-    catch (err) { if (!handleAuthError(err)) setMsg($('newPinMsg'), err.data.error || 'Could not change the PIN.', 'err'); }
-  });
+    if (!confirm((on ? 'Start' : 'Stop') + ' the setup hotspot?')) return;
+    task(async () => {
+      await change('wifiHotspot', { on });
+      return on ? 'Starting hotspot.' : 'Stopping hotspot.';
+    });
+  };
+  $('forgetBtn').onclick = () => {
+    if (!confirm('Forget the saved network? This will disconnect the console and may require physical recovery.')) return;
+    task(async () => {
+      await change('wifiForget');
+      return 'Saved network forgotten.';
+    });
+  };
+
+  if (!secure) {
+    message('loginMsg', 'Open the secure HTTPS gateway to access your account. Sign-in is unavailable on this page.', 'warn');
+  } else {
+    api('me').then(enter).catch(() => {
+      $('login').hidden = false;
+      message('loginMsg');
+      $('email').focus();
+    });
+  }
 })();

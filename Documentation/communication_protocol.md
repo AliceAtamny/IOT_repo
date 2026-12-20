@@ -320,7 +320,7 @@ In this example the internet drops near the end of the game, to show that a resu
 
 ```json
 {
-  "sessionId": "S-000124",
+  "sessionId": "S-3FA9C21B-000124",
   "playerId": "P-1234567890ABCDEF1234",
   "playerName": "Dana",
   "puzzle": "maze",
@@ -339,19 +339,25 @@ In this example the internet drops near the end of the game, to show that a resu
 - `durationSec` counts active play only; paused time is not included.
 - `endedAt` is a Unix time in milliseconds, taken from NTP on the console. It is `null` if the console has not had NTP time since boot.
 
-**Unique session IDs across restarts:**
-- The console keeps a **session counter in NVS** (Preferences).
-- At each `START`, it adds 1 to the counter and **saves the new value to NVS before the game begins**. The ID is `"S-"` followed by the counter padded to 6 digits, e.g. `S-000124`.
-- After a restart the counter continues from the saved value, so an ID is never reused. A game stopped by `RESET` uses up its number, so gaps in the IDs are normal.
-- Erasing the whole flash (the Arduino IDE "Erase All Flash" option) resets the counter, so do not use that option after results have been uploaded.
+**Globally unique session IDs** (`ESP32/session_id.h`):
+- Format `"S-<install>-<counter>"`, e.g. `S-3FA9C21B-000124`. `<install>` is 8 random hex digits created the first time the console's NVS is empty and kept there; `<counter>` is 6 digits, +1 at each `START`, **saved to NVS before the game begins**.
+- **Resets** never reuse a number (the counter is in NVS). A game stopped by `RESET` uses up its number, so gaps are normal.
+- **Flash erasure** creates a new install ID, so the counter restarting at 1 cannot collide with earlier games.
+- **Several consoles** have different random install IDs (32 bits), so they never produce the same ID. After 999999 games a new install ID is drawn.
+- Session IDs from before this change (`"S-000124"`) stay valid; existing history is unchanged.
+
+**Never overwritten** (Firebase rules, `Documentation/firebase_rules.json`):
+- A session is only **created**, or written again with **exactly the same values** (every field is checked), so a retry after a lost confirmation is harmless (idempotent) and nothing can change a stored result. Deleted sessions leave a tombstone and their ID can never be written again.
+- If an upload is refused, the console reads what is stored under the ID: the identical record means it was already saved; a **different** game (a conflict) is left untouched and the new result is re-filed under a fresh ID (new install ID), so it is not lost either. The `state` then shows the new `sessionId` and `RESULT_SAVED` carries it.
 
 **Upload queue and `RESET`:**
-- When a game reaches `ENDED`, the console builds its record and puts it in an **upload queue in RAM** (up to 5 records, uploaded oldest first).
+- When a game reaches `ENDED`, the console builds its record and puts it in an **upload queue kept in NVS** (up to 5 records, uploaded oldest first). The queue survives a reset or power cut and is uploaded after the restart.
 - A record leaves the queue **only after Firebase confirms the write**. At that point the console sends `RESULT_SAVED`, and if it is the game in `sessionId`, it sets `resultSaved` to `true`.
-- If the upload fails, or `firebaseConnected` is `false`, the console retries every 5 seconds.
+- If the upload fails, or `firebaseConnected` is `false`, the console retries every 5 seconds. Firebase work runs only while no game is being played (`RUNNING`/`WAIT_READY`), so an upload never freezes a game; it starts as soon as a game ends.
+- **Queue full:** a queued result is never overwritten or dropped. While 5 results are waiting, `START` is refused with `"reason": "RESULTS_QUEUE_FULL"` until an upload frees a slot.
 - **`RESET` does not touch the queue**, so a finished result is still uploaded after `RESET`, and also after a new game starts.
 - Writing under `sessionId` means a repeated upload replaces the same record instead of creating a copy.
-- In the POC, the queue is not kept across a console restart.
+- Records are removed from the queue (and from NVS) only after the write is confirmed and read back. If power is lost between the confirmation and the NVS update, the record is uploaded again after the restart to the same path, which replaces it with identical data (no duplicate).
 
 **Never written to Firebase:**
 - games stopped by `RESET` before `ENDED`

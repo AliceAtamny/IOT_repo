@@ -39,25 +39,27 @@
 'use strict';
 
 /* ---------- 1. CONFIG ---------- */
-/* Where the page runs decides the mode (no code change needed):
- *   http://<console-ip>/           → real console over WebSocket (ws://<console-ip>/ws)
- *   index.html opened as a file,
- *   or a localhost dev server      → simulation (no ESP32 needed)
- *   ...?sim                        → force the simulation, even on the console
- *   ...?console=192.168.1.50       → real console at that address, from a local copy
- *                                    of the page (test website changes without reflashing) */
+/* The gateway authenticates a same-origin WSS connection with a secure session
+ * cookie. Only the simulator runs from a local file or an HTTP development server. */
 const PARAMS = new URLSearchParams(location.search);
-const CONSOLE_HOST = PARAMS.get('console') ||
-  (/^(localhost|127\.0\.0\.1|\[::1\])?$/.test(location.hostname) ? '' : location.host);
+const LOCAL = location.protocol === 'file:' || (location.protocol === 'http:' &&
+  /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname));
+const CONSOLE_HOST = location.host;
+/* OFFLINE MODE: the console serves this page itself, over plain http on its
+ * "EscapeBox-Offline" access point, only while the gateway is unreachable
+ * (ESP32/offline_mode.h). The page then talks to ws://<console>/ws and signs in
+ * with the 6-digit access code shown on the console (hold BOOT 3 s). */
+const OFFLINE_LOCAL = !LOCAL && location.protocol === 'http:';
+const OFFLINE_CODE_KEY = 'escapebox.offlineCode';
 
 const CONFIG = {
-  SIMULATION: PARAMS.has('sim') || !CONSOLE_HOST,
+  SIMULATION: LOCAL,
   /* Developer-only performance measurements (mentor feedback). Printed to the
    * browser's Developer Console only (F12 → Console); nothing on the page changes.
-   * Turn on with http://<console-ip>/?debug  — or set this to true. Never on in
+   * Turn on with https://<gateway>/?debug  — or set this to true. Never on in
    * the simulation: its delays are made up, so they are not measurements. */
   DEBUG_MODE: PARAMS.has('debug'),
-  WS_PATH: '/ws',            // protocol §1: ws://<console-ip>/ws
+  WS_PATH: '/ws',            // protocol §1: wss://<gateway>/ws
   RECONNECT_MS: 3000,        // protocol §6: retry every 3 s
   OPEN_TIMEOUT_MS: 5000,     // give up on a connection attempt that hangs
   STALE_MS: 6000,            // no message for 3 keep-alives (§6 d: every 2 s) → link is dead
@@ -386,7 +388,7 @@ function createSimulatedConsole(maze) {
  * objects through handlers.onMessage and sends objects with link.send().
  * Two transports with the same three callbacks (opened / receive / closed):
  *   - CONFIG.SIMULATION: the SimulatedConsole of section 3
- *   - otherwise: a real WebSocket to ws://<console>/ws (protocol v1.1 §1, Task 4)
+ *   - otherwise: a real WebSocket to wss://<gateway>/ws (protocol v1.1 §1, Task 4)
  * Robustness on the real link:
  *   - reconnect every 3 s after any close or error (§6)
  *   - a connection attempt that hangs is dropped after OPEN_TIMEOUT_MS
@@ -396,7 +398,21 @@ function createSimulatedConsole(maze) {
  *   - each attempt has a number; callbacks of an old socket are ignored */
 function createConsoleLink(handlers, sim) {
   let conn = null, open = false, attempt = 0, lastRx = 0;
-  const wsUrl = 'ws://' + CONSOLE_HOST + CONFIG.WS_PATH;
+  const wsUrl = (OFFLINE_LOCAL ? 'ws://' : 'wss://') + CONSOLE_HOST + CONFIG.WS_PATH;
+  let offlineNoticeShown = false;
+
+  /* Offline mode: the access code from the console screen (kept for this tab only). */
+  function offlineCode() {
+    let code = '';
+    try { code = sessionStorage.getItem(OFFLINE_CODE_KEY) || ''; } catch (e) { /* storage blocked */ }
+    if (!/^\d{6}$/.test(code)) {
+      code = (window.prompt('Offline mode: enter the 6-digit access code shown on the console (hold its BOOT button for 3 seconds).') || '').trim();
+      if (!/^\d{6}$/.test(code)) return '';
+      try { sessionStorage.setItem(OFFLINE_CODE_KEY, code); } catch (e) { /* ignore */ }
+    }
+    return code;
+  }
+  function forgetOfflineCode() { try { sessionStorage.removeItem(OFFLINE_CODE_KEY); } catch (e) { /* ignore */ } }
 
   function connect() {
     const my = ++attempt;
@@ -421,16 +437,33 @@ function createConsoleLink(handlers, sim) {
     try {
       Perf.wsAttempt();
       ws = new WebSocket(wsUrl);
-    } catch (e) {                                        // e.g. malformed ?console= address
+    } catch (e) {
       console.warn('ConsoleLink: cannot open', wsUrl, e);
       setTimeout(closed, 0);
       return null;
     }
     const openTimer = setTimeout(() => { if (ws.readyState !== WebSocket.OPEN) closed(); }, CONFIG.OPEN_TIMEOUT_MS);
-    ws.onopen = () => { clearTimeout(openTimer); opened(); };
+    ws.onopen = () => {
+      clearTimeout(openTimer);
+      if (OFFLINE_LOCAL) {                                // sign in before anything else
+        const code = offlineCode();
+        if (!code) { ws.close(); return; }
+        ws.send(JSON.stringify({ type: 'auth', code }));
+      }
+      opened();
+    };
     ws.onmessage = (e) => { const rxAt = Perf.on ? performance.now() : 0; if (typeof e.data === 'string') text(e.data, rxAt); };
     ws.onerror = () => { /* always followed by onclose */ };
-    ws.onclose = () => { clearTimeout(openTimer); closed(); };
+    ws.onclose = (event) => {
+      clearTimeout(openTimer);
+      if (OFFLINE_LOCAL) {
+        if (event.code === 4401) forgetOfflineCode();      // wrong or missing code: ask again next time
+      } else if (event.code === 4401 || event.code === 4403) {
+        location.replace('settings.html');
+        return;
+      }
+      closed();
+    };
     return {
       send(t) { if (ws.readyState !== WebSocket.OPEN) return false; ws.send(t); return true; },
       close() {
@@ -458,8 +491,25 @@ function createConsoleLink(handlers, sim) {
 
   function receive(text, rxAt) {
     let msg;
-    try { msg = JSON.parse(text); } catch (e) { console.warn('Ignored non-JSON message:', text); return; }
+    try { msg = JSON.parse(text); } catch (e) { console.warn('Ignored non-JSON game message'); return; }
     if (!msg || typeof msg.type !== 'string') return;
+    if (msg.type === 'auth') {                            // offline mode sign-in result
+      if (!msg.ok) {
+        forgetOfflineCode();
+        window.alert(msg.reason === 'LOCKED' ? `Too many wrong codes. Try again in ${msg.retryIn} s.`
+          : msg.reason === 'FULL' ? 'Two dashboards are already connected to the console.'
+          : 'Wrong access code. Check the code on the console screen (hold BOOT 3 s).');
+      }
+      return;
+    }
+    if (msg.type === 'offline' && msg.ended) {            // internet is back: use the normal dashboard
+      if (!offlineNoticeShown) {
+        offlineNoticeShown = true;
+        window.alert('The console is online again. Join your normal network and open the dashboard' +
+          (msg.origin ? ' at ' + msg.origin : '') + '.');
+      }
+      return;
+    }
     if (Perf.on) Perf.received(msg, rxAt);
     handlers.onMessage(msg);
     if (Perf.on) Perf.handled(msg, rxAt);
@@ -645,6 +695,9 @@ function createDashboard(maze) {
   }
 
   function onState(next) {
+    // Trail coordinates are interpolated into SVG and the history list.
+    if (![next.robotX, next.robotY, next.goalX, next.goalY].every(n =>
+      Number.isInteger(n) && n >= 0 && n < maze.size)) return;
     const prev = st;
     st = next; awaitingState = false;
 
@@ -689,7 +742,7 @@ function createDashboard(maze) {
 
   const EVENT_TEXT = {
     PLAYER_IDENTIFIED: () => 'Player card recognised',
-    CARD_UNKNOWN: (e) => `Unknown card ${e.cardId || ''} – not in the player list`,
+    CARD_UNKNOWN: () => 'Unrecognized or inactive card.',
     WALL_HIT: () => 'The robot bumped into a wall',
     PLAYER_READY: () => `${nameOf()} pressed the button – game running again`,
     GOAL_REACHED: () => 'The robot reached the reactor!',
@@ -714,17 +767,21 @@ function createDashboard(maze) {
   }
 
   const ACK_TEXT = {
+    FORBIDDEN: 'You do not have access to this session.',
+    SYNC_REQUIRED: 'Waiting for the console to sync. Scan the player card again after it syncs.',
+    CONFIRM_REQUIRED: 'Confirm the reset to continue.',
     NO_PLAYER: 'Scan a player card before starting.',
     INVALID_STATE: 'That action is not available right now.',
     UNKNOWN_COMMAND: 'The console did not recognise the command.',
-    BAD_JSON: 'The console could not read the message.'
+    BAD_JSON: 'The console could not read the message.',
+    RESULTS_QUEUE_FULL: '5 finished games are still waiting for upload. Connect the console to the internet before starting a new game.'
   };
   function onAck(a) { if (!a.ok) toast(ACK_TEXT[a.reason] || 'The console refused the command.', 'warn'); }
 
   function sendCommand(cmd) {
     const id = nextId++;
     Perf.commandSent(id, cmd);
-    if (!link || !link.send({ type: 'command', cmd, id })) toast('Not connected to the console.', 'warn');
+    if (!link || !link.send({ type: 'command', cmd, id, ...(cmd === 'RESET' ? { confirm: true } : {}) })) toast('Not connected to the console.', 'warn');
   }
 
   /* --- Small helpers --- */
@@ -1067,7 +1124,22 @@ function drawStars() {
 }
 
 /* ---------- 8. Boot ---------- */
-(function boot() {
+(async function boot() {
+  if (OFFLINE_LOCAL) {
+    const link = document.querySelector('.settings-link');   // accounts need the gateway
+    if (link) link.hidden = true;
+  } else if (!CONFIG.SIMULATION) {
+    if (location.protocol !== 'https:') return location.replace('settings.html');
+    try {
+      const res = await fetch('/api/action', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'me' })
+      });
+      const user = await res.json();
+      if (!res.ok || !(user.role === 'admin' || (user.role === 'facilitator' && user.permissions.includes('sessions'))))
+        return location.replace('settings.html');
+    } catch { return location.replace('settings.html'); }
+  }
   drawStars();
   const maze = Maze.parse(CONFIG.MAZE);
   if (!Maze.shortestPath(maze, CONFIG.START, { x: maze.size - 1, y: maze.size - 1 })) {
@@ -1079,5 +1151,16 @@ function drawStars() {
     { onOpen: dashboard.onOpen, onClose: dashboard.onClose, onMessage: dashboard.onMessage }, sim);
   dashboard.attach(link);
   if (sim) createSimPanel(sim);
-  else document.getElementById('simBadge').hidden = true;
+  else if (OFFLINE_LOCAL) {
+    const badge = document.getElementById('simBadge');
+    badge.textContent = 'Offline mode (local)';
+  } else {
+    document.getElementById('simBadge').hidden = true;
+    // A role change or sign-out in another tab invalidates this page, including its result snapshot.
+    if ('BroadcastChannel' in window) {
+      const accounts = new BroadcastChannel('escape-access');
+      accounts.onmessage = () => location.replace('settings.html');
+    }
+    window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
+  }
 })();

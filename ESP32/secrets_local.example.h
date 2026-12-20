@@ -1,26 +1,19 @@
-/* secrets_local.example.h · template for secrets_local.h
- * Copy this file to ESP32/secrets_local.h and fill in the values.
- * secrets_local.h is git-ignored: never commit real credentials.
- * tools/build_website.py copies it into each sketch folder. */
-#ifndef SECRETS_LOCAL_H
-#define SECRETS_LOCAL_H
+#pragma once
+// Production console: public deployment metadata only. Credentials are
+// provisioned via tools/provision_device.py. Never enter an Admin password.
+#define FIREBASE_API_KEY "YOUR_FIREBASE_WEB_API_KEY"
+#define FIREBASE_DATABASE_URL "https://YOUR_DATABASE_HOST"
+#define ADMIN_HOST "YOUR_GATEWAY_HOST"
+#define ADMIN_PORT 443
+#define ADMIN_ORIGIN "https://" ADMIN_HOST
+// Insert the public CA that signs the HTTPS gateway chain, including PEM markers.
+// Use escaped newlines. Never put a private key in this file.
+#define ADMIN_CA_PEM ""
 
-// WiFi (2.4 GHz). Used by wifi_manager.h ONLY on a fresh install (nothing saved
-// in NVS yet). After that, change networks from the console's Settings (touch
-// screen or http://<console-ip>/settings.html): no code change, no reflash.
-// May be left as "YOUR_WIFI_NAME": then the console starts with no network and
-// you set it up with the EscapeBox-Setup hotspot (hold BOOT 3 s).
+// Standalone development sketches only. Use an isolated test Firebase project.
+#ifndef ESCAPE_GATEWAY
 const char* WIFI_SSID = "YOUR_WIFI_NAME";
-const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-
-// Administrator PIN (4-8 digits) for the Wi-Fi settings, on the screen and the
-// website. Used on a fresh install; change it later on the Settings page.
-#define ADMIN_PIN "1234"
-
-// Firebase (the test user from the Firebase unit test). Used by firebase_link.h
-#define FIREBASE_API_KEY       "YOUR_WEB_API_KEY"
-#define FIREBASE_USER_EMAIL    "YOUR_TEST_USER_EMAIL"
-#define FIREBASE_USER_PASSWORD "YOUR_TEST_USER_PASSWORD"
-#define FIREBASE_DATABASE_URL  "https://escaperoomgroup6-default-rtdb.europe-west1.firebasedatabase.app"
-
+const char* WIFI_PASSWORD = "";
+#define FIREBASE_USER_EMAIL ""
+#define FIREBASE_USER_PASSWORD ""
 #endif

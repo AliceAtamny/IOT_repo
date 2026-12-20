@@ -47,9 +47,12 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#ifndef ESCAPE_GATEWAY
 #include <ESPAsyncWebServer.h>
 #include "web_server.h"
+#endif
 #include "perf_metrics.h"     // DEBUG_MODE timings (no effect when DEBUG_MODE is 0)
+#include "session_id.h"       // globally unique session IDs
 
 #if !defined(ARDUINOJSON_VERSION_MAJOR) || ARDUINOJSON_VERSION_MAJOR < 7
 #error "ws_link.h needs ArduinoJson 7.x (Library Manager: ArduinoJson by Benoit Blanchon)."
@@ -100,7 +103,7 @@ struct ConsoleState {
   GameState state = GameState::IDLE;
   char playerId[24] = "";        // permanent player ID, "" = null
   char playerName[24] = "";      // "" = null
-  char sessionId[12] = "";       // "S-000124", "" = null
+  char sessionId[SESSION_ID_SIZE] = "";   // "S-3FA9C21B-000124" (or old "S-000124"), "" = null
   uint16_t timeLeft = 300;
   uint16_t timeLimit = 300;
   uint8_t mazeSize = 5;
@@ -143,6 +146,48 @@ inline const char *wsCmdName(WsCmd c) {
 /* ---------- internals (not for direct use) ---------- */
 namespace ws_link_detail {
 
+inline bool parseCmd(const char *s, WsCmd &out) {
+  if (!strcmp(s, "START")) { out = WsCmd::START; return true; }
+  if (!strcmp(s, "PAUSE")) { out = WsCmd::PAUSE; return true; }
+  if (!strcmp(s, "RESUME")) { out = WsCmd::RESUME; return true; }
+  if (!strcmp(s, "RESET")) { out = WsCmd::RESET; return true; }
+  return false;
+}
+
+inline void fillState(JsonDocument &doc, const ConsoleState &s) {
+  // Char arrays are cast to const char*: ArduinoJson 7.3+ treats a const char[N]
+  // as a string literal of length N-1, which would send the padding bytes too.
+  doc["type"] = "state";
+  doc["state"] = gameStateName(s.state);
+  if (s.playerId[0]) doc["playerId"] = (const char *)s.playerId; else doc["playerId"] = nullptr;
+  if (s.playerName[0]) doc["playerName"] = (const char *)s.playerName; else doc["playerName"] = nullptr;
+  if (s.sessionId[0]) doc["sessionId"] = (const char *)s.sessionId; else doc["sessionId"] = nullptr;
+  doc["timeLeft"] = s.timeLeft;
+  doc["timeLimit"] = s.timeLimit;
+  doc["mazeSize"] = s.mazeSize;
+  doc["robotX"] = s.robotX;
+  doc["robotY"] = s.robotY;
+  doc["goalX"] = s.goalX;
+  doc["goalY"] = s.goalY;
+  doc["moves"] = s.moves;
+  doc["wallHits"] = s.wallHits;
+  doc["tilt"] = tiltName(s.tilt);
+  doc["handConnected"] = s.handConnected;
+  doc["firebaseConnected"] = s.firebaseConnected;
+  if (s.result == GameResult::SUCCESS) doc["result"] = "SUCCESS";
+  else if (s.result == GameResult::TIMEOUT) doc["result"] = "TIMEOUT";
+  else doc["result"] = nullptr;
+  if (s.resultSaved == SaveStatus::NONE) doc["resultSaved"] = nullptr;
+  else doc["resultSaved"] = (s.resultSaved == SaveStatus::SAVED);
+}
+
+} // namespace ws_link_detail
+
+#ifdef ESCAPE_GATEWAY
+#include "gateway_commands.h"
+#else
+// Standalone protocol test sketches only, never started by EscapeBoxConsole.
+namespace ws_link_detail {
 enum class InKind : uint8_t { CONNECTED, COMMAND, BAD_JSON, UNKNOWN_COMMAND };
 
 struct Inbox {              // copied by value through the FreeRTOS queue
@@ -167,14 +212,6 @@ inline State &state() { static State instance; return instance; }
 
 inline void push(const Inbox &m) {
   if (xQueueSend(state().inbox, &m, 0) != pdTRUE) state().dropped = state().dropped + 1;
-}
-
-inline bool parseCmd(const char *s, WsCmd &out) {
-  if (!strcmp(s, "START")) { out = WsCmd::START; return true; }
-  if (!strcmp(s, "PAUSE")) { out = WsCmd::PAUSE; return true; }
-  if (!strcmp(s, "RESUME")) { out = WsCmd::RESUME; return true; }
-  if (!strcmp(s, "RESET")) { out = WsCmd::RESET; return true; }
-  return false;
 }
 
 /* Runs on the AsyncTCP task: parse only, never touch the game. */
@@ -248,33 +285,6 @@ inline bool sendDoc(JsonDocument &doc, uint32_t clientId = 0) {
   if (clientId) return ws.text(clientId, buf, n);
   ws.textAll(buf, n);
   return true;
-}
-
-inline void fillState(JsonDocument &doc, const ConsoleState &s) {
-  // Char arrays are cast to const char*: ArduinoJson 7.3+ treats a const char[N]
-  // as a string literal of length N-1, which would send the padding bytes too.
-  doc["type"] = "state";
-  doc["state"] = gameStateName(s.state);
-  if (s.playerId[0]) doc["playerId"] = (const char *)s.playerId; else doc["playerId"] = nullptr;
-  if (s.playerName[0]) doc["playerName"] = (const char *)s.playerName; else doc["playerName"] = nullptr;
-  if (s.sessionId[0]) doc["sessionId"] = (const char *)s.sessionId; else doc["sessionId"] = nullptr;
-  doc["timeLeft"] = s.timeLeft;
-  doc["timeLimit"] = s.timeLimit;
-  doc["mazeSize"] = s.mazeSize;
-  doc["robotX"] = s.robotX;
-  doc["robotY"] = s.robotY;
-  doc["goalX"] = s.goalX;
-  doc["goalY"] = s.goalY;
-  doc["moves"] = s.moves;
-  doc["wallHits"] = s.wallHits;
-  doc["tilt"] = tiltName(s.tilt);
-  doc["handConnected"] = s.handConnected;
-  doc["firebaseConnected"] = s.firebaseConnected;
-  if (s.result == GameResult::SUCCESS) doc["result"] = "SUCCESS";
-  else if (s.result == GameResult::TIMEOUT) doc["result"] = "TIMEOUT";
-  else doc["result"] = nullptr;
-  if (s.resultSaved == SaveStatus::NONE) doc["resultSaved"] = nullptr;
-  else doc["resultSaved"] = (s.resultSaved == SaveStatus::SAVED);
 }
 
 inline void sendAckRaw(uint32_t clientId, int32_t id, const char *cmd, const char *reason) {
@@ -406,4 +416,5 @@ inline void webSocketLoop(const ConsoleState &s) {
 /** Number of connected browsers (for Serial status lines). */
 inline size_t wsClientCount() { return ws_link_detail::state().started ? ws_link_detail::socket().count() : 0; }
 
+#endif  // ESCAPE_GATEWAY
 #endif  // WS_LINK_H

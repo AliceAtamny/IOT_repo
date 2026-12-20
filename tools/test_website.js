@@ -1,0 +1,175 @@
+// Optional UI smoke tests with a mocked gateway. Run from the repository root.
+// Same commands on Windows and macOS (jsdom goes to tools/.web-test, git-ignored):
+//   npm install --prefix tools/.web-test --ignore-scripts --no-save jsdom@27
+//   node --test tools/test_website.js
+'use strict';
+const {JSDOM} = (()=>{ try { return require('jsdom'); }
+  catch { return require(require('node:path').join(__dirname,'.web-test','node_modules','jsdom')); } })();
+const {readFileSync}=require('node:fs');
+const {test} = require('node:test');
+const assert=require('node:assert/strict');
+const page = name => readFileSync('Website/'+name,'utf8');
+const admin={role:'admin',uid:'alice',name:'Alice',assigned:[],permissions:[]};
+const bob={role:'facilitator',uid:'bob',name:'Bob',email:'bob@example.com',active:true,assigned:['P-1234567890ABCDEF1234'],permissions:['players','sessions']};
+const profile={name:'PlayerA',id:bob.assigned[0],level:1,active:true,assigned:true};
+const wait = () => new Promise(r=>setImmediate(r));
+async function settings(t,session=admin,url='https://game.example/settings.html') {
+  const {window:w}=new JSDOM(page('settings.html'),{url,runScripts:'outside-only'});
+  t.after(()=>w.close());
+  const $ = id => w.document.getElementById(id);
+  const requests=[],query=sel=>w.document.querySelector(sel);
+  const tabs=()=>Array.from(w.document.querySelectorAll('[data-tab]')).filter(x=>!x.hidden).map(x=>x.dataset.tab);
+  const click = async selector=>{query(selector).click(); await wait()};
+  const tab = name=>click('[data-tab="'+name+'"]');
+  let signedIn=session;
+  w.confirm=()=>true;
+  w.fetch=async(path,opts)=>{
+    const b=JSON.parse(opts.body);
+    assert.equal(opts.credentials,'same-origin');
+    assert.equal(opts.headers['Content-Type'],'application/json');
+    assert.equal(opts.method,'POST');
+    assert.equal(opts.cache,'no-store');
+    requests.push({...b,path});
+    if(path==='/api/login') signedIn=admin;
+    const data={
+      me:signedIn,players:{version:2,players:[profile]},scanStatus:{captured:true},
+      history:{sessions:[{sessionId:'S-000001',result:'SUCCESS',playerId:profile.id,playerName:'<img src=x>',durationSec:35,moves:9,wallHits:3,level:1,pauses:0}],cursor:!b.cursor?'S-000002':undefined},
+      historyStats:{totalGames:3,successes:2,successRate:2/3,averageSuccessSec:112.5,averageMoves:12.3,averageWallHits:2,
+        bestTime:{durationSec:90,sessionId:'S-000002',playerName:'<img src=x>',endedAt:Date.UTC(2026,11,2)},truncated:false,
+        players:[{playerId:profile.id,playerName:'<img src=x>',games:2,successes:2,bestTimeSec:90},{playerId:'P-AAAAAAAAAAAAAAAAAAAA',playerName:'Nour',games:1,successes:0,bestTimeSec:null}],
+        series:[
+          {sessionId:'S-000001',playerName:'<img src=x>',endedAt:Date.UTC(2026,11,1),result:'SUCCESS',durationSec:135,moves:14,wallHits:3},
+          {sessionId:'S-000002',playerName:'<img src=x>',endedAt:Date.UTC(2026,11,2),result:'SUCCESS',durationSec:90,moves:11,wallHits:1},
+          {sessionId:'S-000003',playerName:'Nour',endedAt:null,result:'TIMEOUT',durationSec:300,moves:12,wallHits:2}]},
+      users:{version:3,users:[bob]},
+      settings:{standard:350,advanced:240,expert:180,version:2},
+      audit:{entries:[{at:1,uid:admin.uid,target:'player',op:'create',status:'applied'}]},
+      wifiStatus:{state:'connected',ssid:'station',connected:true,hotspot:false,rssi:-40,channel:1}
+    };
+    const res=path==='/api/login'?admin:data[b.op]||{ok:true};
+    return {ok:!!signedIn,status:signedIn?200:401,json:async()=>res};
+  };
+  w.SVGElement && (w.SVGElement.prototype.getBoundingClientRect ||= () => ({left:0,top:0,width:640,height:220}));
+  w.eval(page('settings.js'));
+  await wait();
+  return {$,w,requests,query,tabs,click,tab};
+}
+test('HTTPS session and active admin actions',async t=>{
+  const {$,w,requests,query,tabs,click,tab}=await settings(t,null);
+  assert.equal($('login').hidden,false);
+  $('email').value='alice@example.com';
+  $('password').value='example';
+  await click('#login button[type=submit], #login button.btn-start');
+  assert.equal($('password').value,'');
+  assert.equal($('account').hidden,false);
+  assert.deepEqual(tabs(),['players','users','history','game','wifi','audit']);
+  assert.equal($('profile').options.length,2);
+  $('profileName').value='New player';
+  await click('[data-player=scan]');
+  await new Promise(r=>setTimeout(r,1100));
+  assert.equal(query('[data-player=save]').disabled,false);
+  await click('[data-player=save]');
+  assert.deepEqual(requests.find(r=>r.op==='create'),{op:'create',id:'',name:'New player',level:1,version:2,useScan:true,confirm:true,path:'/api/action'});
+  await tab('users');
+  $('user').value=bob.uid; $('user').onchange();
+  assert.equal($('role').value,'facilitator');
+  assert.equal(query('#assigned input').checked,true);
+  await click('#toggleUser');
+  assert.equal(requests.find(r=>r.op==='userSave').active,false);
+  $('role').value='player'; $('role').onchange();
+  $('link').value=profile.id;
+  await click('#saveUser');
+  assert.equal(requests.filter(r=>r.op==='userSave').at(-1).playerId,profile.id);
+  assert.deepEqual(requests.filter(r=>r.op==='userSave').at(-1).permissions,[]);
+  await tab('game'); $('advanced').value='275';
+  await click('#timers button'); assert.equal(requests.find(r=>r.op==='settingsSave').advanced,275);
+  await tab('history');
+  assert.equal(query('#sessions img'),null);
+  assert.equal(query('#historyStats img')||query('#playerRows img')||query('#timeChart img'),null);
+  const tiles=$('historyStats').textContent;
+  for (const want of ['Total games','3','67%','2 of 3 games','Best completion time','1:30','12.3 moves'])
+    assert.ok(tiles.includes(want),'tile text: '+want);
+  assert.equal(w.document.querySelectorAll('#timeChart svg circle').length,3);
+  assert.equal(w.document.querySelectorAll('#timeChart svg circle[fill="var(--chart-surface)"]').length,1);   // time-out = hollow
+  assert.equal(w.document.querySelectorAll('#countChart svg path.series').length,2);
+  assert.equal($('playerRows').children.length,2);
+  assert.equal($('playerProgress').hidden,false);
+  assert.ok([...$('historyPlayer').options].some(o=>o.value===profile.id));
+  $('historyFrom').value='2026-12-01'; $('historyTo').value='2026-12-31'; $('historyPlayer').value=profile.id;
+  await click('#filters button');
+  const asked=requests.filter(r=>r.op==='historyStats').at(-1);
+  assert.equal(asked.playerId,profile.id);
+  assert.ok(Number.isInteger(asked.from)&&Number.isInteger(asked.to)&&asked.from<asked.to);
+  assert.equal(requests.filter(r=>r.op==='history').at(-1).from,asked.from);
+  $('historyFrom').value='2026-12-31'; $('historyTo').value='2026-12-01';
+  const before=requests.length;
+  await click('#filters button');
+  assert.equal(requests.length,before);                                 // wrong order: nothing asked
+  assert.match($('notice').textContent,/From date/);
+  $('historyFrom').value=''; $('historyTo').value=''; $('historyPlayer').value='';
+  await click('#filters button');
+  await click('#more');
+  assert.equal(requests.at(-1).cursor,'S-000002');
+  w.confirm=()=>false;
+  await click('#sessions button');
+  assert.equal(requests.some(r=>r.op==='historyDelete'),false);
+  w.confirm=()=>true;
+  await click('#sessions button');
+  assert.equal(requests.find(r=>r.op==='historyDelete').confirm,true);
+  await tab('wifi');
+  assert.equal($('stSsid').textContent,'station');
+  await click('#hiddenBtn');
+  $('ssid').value='new';
+  $('wifiPassword').value='temporary';
+  await click('#connectForm button.btn-start');
+  assert.equal($('wifiPassword').value,'');
+  assert.equal(requests.find(r=>r.op==='wifiConnect').confirm,true);
+  await tab('audit');
+  assert.match($('entries').textContent,/create/);
+});
+test('facilitators are limited to their grants',async t=>{
+  const {$,query,tabs,tab}=await settings(t,bob);
+  assert.deepEqual(tabs(),['players','history']);
+  assert.equal($('profile').options.length,1);
+  assert.equal(query('[data-player=delete]').hidden,true);
+  assert.equal(query('[data-player=revoke]').hidden,false);
+  await tab('history');
+  assert.equal(query('#sessions button'),null);
+  const viewer=await settings(t,{...bob,permissions:['sessions']});
+  assert.deepEqual(viewer.tabs(),['history']);
+});
+test('players see own profile read-only and own results',async t=>{
+  const {$,query,tabs,tab}=await settings(t,{role:'player',name:'Alice',playerId:profile.id});
+  assert.deepEqual(tabs(),['players','history']);
+  assert.equal($('profileName').value,profile.name);
+  assert.equal($('profileName').disabled,true);
+  assert.equal($('playerActions').hidden,true);
+  assert.equal($('dashboard').hidden,true);
+  await tab('history');
+  assert.equal(query('#sessions button'),null);
+  assert.equal($('historyLabel').hidden,true);
+});
+test('HTTP never exposes login or sends credentials',async t=>{
+  const {$,requests}=await settings(t,admin,'http://device.local/settings.html');
+  assert.equal($('login').hidden,true);
+  assert.equal(requests.length,0);
+});
+test('mission control ignores console and simulator URL overrides on gateway',async t=>{
+  const {window:w}=new JSDOM(page('index.html'),{url:'https://game.example/?sim&console=bad.example',runScripts:'outside-only'});
+  t.after(()=>w.close());
+  let url;
+  w.WebSocket=class {constructor(value){url=value}};
+  w.fetch=async()=>({ok:true,json:async()=>bob});
+  w.eval(page('script.js')); await wait();
+  assert.equal(url,'wss://game.example/ws');
+});
+test('local simulation uses neither a network session nor a device connection',async t=>{
+  const {window:w}=new JSDOM(page('index.html'),{url:'file:///index.html?console=bad.example',runScripts:'outside-only'});
+  t.after(()=>w.close());
+  let calls=0;
+  w.WebSocket=class {constructor(){calls++}};
+  w.fetch=async()=>{calls++};
+  w.eval(page('script.js')); await wait();
+  assert.equal(w.document.getElementById('simPanel').hidden,false);
+  assert.equal(calls,0);
+});
