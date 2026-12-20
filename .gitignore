@@ -1,18 +1,8 @@
-ESP32/SECRETS.h
-ESP32/secrets_local.h
 # Sketch-folder copies made by tools/build_website.py ARE committed, so a fresh
 # clone compiles. Edit the originals in ESP32/ and re-run the script.
 # macOS
 .DS_Store
 
-# Local credentials
-secrets_local.h
 backend/node_modules/
-backend/.env*
-!backend/.env.example
 tools/.web-test/
-# Keys and certificates must never be in the repository
-*.pem
-*service-account*.json
-*-firebase-adminsdk-*.json
 __pycache__/
