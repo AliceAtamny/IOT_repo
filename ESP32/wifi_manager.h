@@ -507,7 +507,7 @@ inline void wifiManagerLoop() {
   // setup AP lifetime
   if (x.apActive) {
     if (WiFi.softAPgetStationNum() > 0) x.apLastClientMs = now;
-    if ((x.apStopAt && (int32_t)(now - x.apStopAt) >= 0) || now - x.apLastClientMs > WIFI_AP_IDLE_TIMEOUT_MS) stopAp();
+    if ((x.apStopAt && (int32_t)(now - x.apStopAt) >= 0) || (int32_t)(now - x.apLastClientMs) > (int32_t)WIFI_AP_IDLE_TIMEOUT_MS) stopAp();
   }
 
   updateSnapshot();

@@ -57,6 +57,8 @@
 #include "game_results.h"
 #include "perf_metrics.h"
 #include "espnow_perf.h"
+#include "HandReceiver.h"      // Jawad's hand unit receiver (ESP-NOW)
+HandReceiver hand;
 #include "admin_auth.h"
 #include "touch_xpt2046.h"
 #include "wifi_settings_ui.h"
@@ -648,7 +650,7 @@ void setup() {
   game.timeLimit = TIME_LIMIT;
   game.mazeSize = N;
   game.goalX = N - 1; game.goalY = N - 1;
-  game.handConnected = true;                           // TODO (Jawad): from the ESP-NOW link
+  game.handConnected = false;                          // set by the ESP-NOW link (hand.takeLinkChange)
   game.firebaseConnected = false;
   resetLiveFields();
 
@@ -659,6 +661,7 @@ void setup() {
   adminBegin();
   players::begin(nfcOk);
   wifiManagerBegin();                                  // non-blocking: saved network (NVS) in the background
+  hand.begin();                                        // ESP-NOW receiver, after Wi-Fi is started
   startWebServer();
   startWebSocket();
   players::startWeb();
@@ -703,6 +706,25 @@ void loop() {
   while (wsNextCommand(c, game)) handleCommand(c);
   while (Serial.available()) handleKey((char)Serial.read());
   rfidLoop();
+
+  for (InputEvent e; (e = hand.poll(millis())) != InputEvent::None;) {   // hand unit -> game
+    if (e == InputEvent::NavUp) tilt(Tilt::UP);
+    else if (e == InputEvent::NavDown) tilt(Tilt::DOWN);
+    else if (e == InputEvent::NavLeft) tilt(Tilt::LEFT);
+    else if (e == InputEvent::NavRight) tilt(Tilt::RIGHT);
+    else if (e == InputEvent::Confirm) pressButton();
+  }
+  switch (hand.takeLinkChange()) {
+    case HandLinkTracker::LinkChange::Connected:
+      game.handConnected = true;
+      Serial.printf("[hand] LINK UP (hand on channel %u)\n", hand.tracker().last().channel);
+      wsSendEvent("HAND_CONNECTED"); sendState(); break;
+    case HandLinkTracker::LinkChange::Lost:
+      game.handConnected = false; game.tilt = Tilt::NONE;
+      Serial.println("[hand] LINK LOST");
+      wsSendEvent("HAND_DISCONNECTED"); sendState(); break;
+    default: break;
+  }
 
   const uint32_t now = millis();
   if (game.state == GameState::RUNNING && now - lastTick >= 1000) {   // game clock
