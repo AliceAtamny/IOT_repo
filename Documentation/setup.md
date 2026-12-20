@@ -103,6 +103,25 @@ own Firebase account, written over USB into its flash:
 
 ## 6. Gateway (only on the computer that runs it)
 
+**Quick way (gateway on a laptop on the same Wi-Fi as the console):**
+
+| | Command (repository folder) |
+|---|---|
+| macOS | `python3 tools/local_gateway.py` |
+| Windows | `py tools\local_gateway.py` (uses the openssl that comes with Git for Windows) |
+
+It finds the laptop's Wi-Fi address, makes a local certificate authority and an
+HTTPS certificate in `~/escape-gateway-keys` (outside the repository), and fills
+`ADMIN_HOST`, `ADMIN_PORT` (8443), `ADMIN_ORIGIN` and `ADMIN_CA_PEM` in
+`ESP32/secrets_local.h` plus all of `backend/.env`. Put the service-account key
+(Firebase console > Project settings > Service accounts > Generate new private
+key) into `~/escape-gateway-keys`, run the script again, then `cd backend`,
+`npm ci`, `npm start`, and upload EscapeBoxConsole. Run it again (and upload)
+whenever the laptop's Wi-Fi address changes; the CA stays the same. Some
+campus networks block device-to-device traffic: then use a phone hotspot.
+
+**Manual way:**
+
 1. `cd backend` then `npm ci`
 2. Copy `backend/.env.example` to `backend/.env` (Windows: `copy .env.example .env`)
    and fill it in. `.env` is git-ignored. Relative paths are relative to
