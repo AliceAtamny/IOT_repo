@@ -150,11 +150,74 @@ function createDomain({auth,db}) {
     return {players,version:dir.revision};
   }
 
-  // Read history in bounded pages. The cursor is always an authorized session.
-  async function history(user,b) {
+  // History filters shared by the list and the statistics. from/to are Unix ms
+  // (inclusive); a session without a clock time (endedAt null) matches only
+  // when no date filter is set.
+  function historyFilter(user,b) {
     permit(user.role === 'player' || allowed(user,'sessions'));
     if (b.playerId) permit(typeof b.playerId === 'string' && inScope(user,b.playerId,'sessions'));
     if (b.result) check(['TIMEOUT','SUCCESS'].includes(b.result),'Unknown result');
+    for (const k of ['from','to'])
+      if (b[k] !== undefined) check(Number.isSafeInteger(b[k]) && b[k] >= 0,'Invalid date');
+    if (b.from !== undefined && b.to !== undefined) check(b.from <= b.to,'Invalid date range');
+    return (id,row) => SID.test(id) && row && id === row.sessionId && inScope(user,row.playerId,'sessions') &&
+      (!b.playerId || b.playerId === row.playerId) && (!b.result || b.result === row.result) &&
+      (b.from === undefined || (Number.isSafeInteger(row.endedAt) && row.endedAt >= b.from)) &&
+      (b.to === undefined || (Number.isSafeInteger(row.endedAt) && row.endedAt <= b.to));
+  }
+
+  // Statistics and progress over ALL matching sessions (read in pages of 200,
+  // at most 5000 sessions). Sessions are keyed by sessionId, so a result that
+  // was uploaded late (offline) or uploaded twice is still exactly one game.
+  async function historyStats(user,b) {
+    const keep = historyFilter(user,b);
+    const rows = [];
+    let end = 'S-999999', scanned = 0;
+    while (end && scanned < 5000) {
+      const chunk = Object.entries((await db.ref('sessions').orderByKey().startAt('S-000000').endAt(end).limitToLast(200).get()).val() || {})
+        .sort(([x],[y]) => y.localeCompare(x));
+      scanned += chunk.length;
+      end = null;
+      for (const [id,row] of chunk) if (keep(id,row)) rows.push(row);
+      if (chunk.length === 200) {
+        const oldest = chunk.at(-1)[0];
+        if (!SID.test(oldest)) fail(409,'Invalid session key');
+        if (oldest !== 'S-000000') end = 'S-' + String(Number(oldest.slice(2))-1).padStart(6,'0');
+      }
+    }
+    rows.sort((x,y) => x.sessionId.localeCompare(y.sessionId));       // play order (the console's counter)
+    const wins = rows.filter(r => r.result === 'SUCCESS');
+    const mean = (list,k) => list.length ? Math.round(10 * list.reduce((t,r) => t + r[k],0) / list.length) / 10 : null;
+    const best = wins.reduce((m,r) => !m || r.durationSec < m.durationSec ? r : m,null);
+    const players = new Map();
+    for (const r of rows) {
+      const p = players.get(r.playerId) || {playerId:r.playerId,playerName:r.playerName,games:0,successes:0,bestTimeSec:null};
+      p.playerName = r.playerName;                          // the name at the latest game
+      p.games++;
+      if (r.result === 'SUCCESS') {
+        p.successes++;
+        if (p.bestTimeSec === null || r.durationSec < p.bestTimeSec) p.bestTimeSec = r.durationSec;
+      }
+      players.set(r.playerId,p);
+    }
+    return {
+      totalGames: rows.length,
+      successes: wins.length,
+      successRate: rows.length ? wins.length / rows.length : null,
+      bestTime: best ? {durationSec:best.durationSec,sessionId:best.sessionId,playerName:best.playerName,endedAt:best.endedAt ?? null} : null,
+      averageSuccessSec: mean(wins,'durationSec'),
+      averageMoves: mean(rows,'moves'),
+      averageWallHits: mean(rows,'wallHits'),
+      players: [...players.values()].sort((x,y) => y.games - x.games),
+      series: rows.slice(-200).map(r => ({sessionId:r.sessionId,playerName:r.playerName,endedAt:r.endedAt ?? null,
+        result:r.result,durationSec:r.durationSec,moves:r.moves,wallHits:r.wallHits})),
+      truncated: scanned >= 5000
+    };
+  }
+
+  // Read history in bounded pages. The cursor is always an authorized session.
+  async function history(user,b) {
+    const keep = historyFilter(user,b);
     if (b.cursor) check(typeof b.cursor === 'string' && SID.test(b.cursor),'Invalid cursor');
     const sessions = [];
     let end = b.cursor || 'S-999999';
@@ -163,8 +226,7 @@ function createDomain({auth,db}) {
       const chunk = Object.entries((await query.get()).val() || {}).sort(([a],[b]) => b.localeCompare(a));
       end = null;
       for (const [id,row] of chunk) {
-        if (!SID.test(id) || id !== row.sessionId || !inScope(user,row.playerId,'sessions') ||
-            (b.playerId && b.playerId !== row.playerId) || (b.result && b.result !== row.result)) continue;
+        if (!keep(id,row)) continue;
         if (sessions.length === 5) return {sessions,cursor:id};
         const {playerId,playerName,puzzle,mode,level,mazeSize,result,durationSec,moves,wallHits,pauses,endedAt} = row;
         sessions.push({sessionId:id,playerId,playerName,puzzle,mode,level,mazeSize,result,durationSec,moves,wallHits,pauses,endedAt});
@@ -330,6 +392,7 @@ function createDomain({auth,db}) {
     if (body.op === 'me') return user;
     if (body.op === 'players') return profileList(user);
     if (body.op === 'history') return history(user,body);
+    if (body.op === 'historyStats') return historyStats(user,body);
     permit(user.role === 'admin');
     if (body.op === 'users') {
       const data = await accountData();

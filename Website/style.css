@@ -509,3 +509,36 @@ main:focus { outline: none; }
 .settings .records li { padding: 14px 0; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .settings .records li div { flex: 1 1 260px; overflow-wrap: anywhere; }
 .settings .records .note { margin-top: 6px; }
+
+/* ---------- History & player progress (settings.html) ---------- */
+.settings .stat-tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); margin: 16px 0 0; }
+.settings .stat-tiles div { background: var(--panel-solid); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.settings .stat-tiles dt { color: var(--muted); font-size: 13px; }
+.settings .stat-tiles dd { margin: 4px 0 0; font-size: 26px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.settings .stat-tiles dd small { display: block; font-size: 13px; font-weight: 400; color: var(--muted); overflow-wrap: anywhere; }
+.settings .subhead { margin: 22px 0 6px; font-size: 16px; color: var(--text); }
+.settings .chart { --series-1: #338ced; --series-2: #e76624; --chart-surface: var(--panel-solid);
+  margin: 18px 0 0; background: var(--chart-surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; position: relative; }
+.settings .chart figcaption { color: var(--text); font-weight: 600; }
+.settings .chart .plot { position: relative; margin-top: 8px; }
+.settings .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.settings .chart svg:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; border-radius: 6px; }
+.settings .chart .grid { stroke: var(--line); stroke-width: 1; }
+.settings .chart .axis-label { fill: var(--muted); font: 11px var(--font); }
+.settings .chart .end-label { fill: var(--text); font: 12px var(--font); }
+.settings .chart .series { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.settings .chart .crosshair { stroke: var(--muted); stroke-width: 1; }
+.settings .chart .tip { position: absolute; pointer-events: none; background: #050b19; border: 1px solid var(--line-strong);
+  border-radius: 10px; padding: 8px 10px; font-size: 13px; color: var(--muted); min-width: 150px; z-index: 2; }
+.settings .chart .tip strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.settings .chart-key { margin: 8px 0 0; color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.settings .chart-key span { display: inline-block; vertical-align: middle; margin-right: 6px; }
+.settings .key-dot, .settings .key-ring { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--series-1); }
+.settings .key-dot { background: var(--series-1); }
+.settings .key-ring { background: var(--chart-surface); }
+.settings .key-line { width: 18px; height: 3px; border-radius: 2px; }
+.settings .key-line.s1 { background: var(--series-1); } .settings .key-line.s2 { background: var(--series-2); }
+.settings .progress-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.settings .progress-table th, .settings .progress-table td { text-align: left; padding: 8px 6px; border-top: 1px solid var(--line); }
+.settings .progress-table th { color: var(--muted); font-weight: 600; }
+.settings .progress-table td { font-variant-numeric: tabular-nums; }

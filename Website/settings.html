@@ -97,17 +97,38 @@
     </section>
 
     <section class="panel" id="history" aria-labelledby="historyTitle" hidden>
-      <h2 id="historyTitle">Game history</h2>
+      <h2 id="historyTitle">Game history &amp; player progress</h2>
       <form id="filters" class="row">
-        <label class="field" id="historyLabel">Player ID
-          <input id="historyPlayer" type="text" placeholder="All players" list="knownPlayers" maxlength="24" autocomplete="off">
-          <datalist id="knownPlayers"></datalist>
+        <label class="field" id="historyLabel">Player
+          <select id="historyPlayer"><option value="">All players</option></select>
         </label>
         <label class="field">Result<select id="result"><option value="">All outcomes</option>
           <option value="SUCCESS">Success</option><option value="TIMEOUT">Time out</option>
         </select></label>
+        <label class="field">From<input id="historyFrom" type="date"></label>
+        <label class="field">To<input id="historyTo" type="date"></label>
         <button class="btn btn-ghost">Apply filters</button>
       </form>
+      <dl id="historyStats" class="stat-tiles" aria-live="polite"></dl>
+      <p class="note" id="historyNote">Saved games from Firebase. Games played offline appear here once the console has uploaded them; this view refreshes every 30 seconds.</p>
+      <figure class="chart" id="timeChart">
+        <figcaption>Completion time per game</figcaption>
+        <div class="plot"></div>
+        <p class="chart-key"><span class="key-dot"></span>Finished in time <span class="key-ring"></span>Time ran out (time limit shown)</p>
+      </figure>
+      <figure class="chart" id="countChart">
+        <figcaption>Moves and wall hits per game</figcaption>
+        <div class="plot"></div>
+        <p class="chart-key"><span class="key-line s1"></span>Moves <span class="key-line s2"></span>Wall hits</p>
+      </figure>
+      <div id="playerProgress" hidden>
+        <h3 class="subhead">Players</h3>
+        <table class="progress-table">
+          <thead><tr><th scope="col">Player</th><th scope="col">Games</th><th scope="col">Success rate</th><th scope="col">Best time</th></tr></thead>
+          <tbody id="playerRows"></tbody>
+        </table>
+      </div>
+      <h3 class="subhead">Games</h3>
       <ol id="sessions" class="records"></ol>
       <button class="btn btn-ghost" id="more" hidden>Load older sessions</button>
     </section>

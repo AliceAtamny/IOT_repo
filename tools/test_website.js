@@ -32,6 +32,13 @@ async function settings(t,session=admin,url='https://game.example/settings.html'
     const data={
       me:signedIn,players:{version:2,players:[profile]},scanStatus:{captured:true},
       history:{sessions:[{sessionId:'S-000001',result:'SUCCESS',playerId:profile.id,playerName:'<img src=x>',durationSec:35,moves:9,wallHits:3,level:1,pauses:0}],cursor:!b.cursor?'S-000002':undefined},
+      historyStats:{totalGames:3,successes:2,successRate:2/3,averageSuccessSec:112.5,averageMoves:12.3,averageWallHits:2,
+        bestTime:{durationSec:90,sessionId:'S-000002',playerName:'<img src=x>',endedAt:Date.UTC(2026,11,2)},truncated:false,
+        players:[{playerId:profile.id,playerName:'<img src=x>',games:2,successes:2,bestTimeSec:90},{playerId:'P-AAAAAAAAAAAAAAAAAAAA',playerName:'Nour',games:1,successes:0,bestTimeSec:null}],
+        series:[
+          {sessionId:'S-000001',playerName:'<img src=x>',endedAt:Date.UTC(2026,11,1),result:'SUCCESS',durationSec:135,moves:14,wallHits:3},
+          {sessionId:'S-000002',playerName:'<img src=x>',endedAt:Date.UTC(2026,11,2),result:'SUCCESS',durationSec:90,moves:11,wallHits:1},
+          {sessionId:'S-000003',playerName:'Nour',endedAt:null,result:'TIMEOUT',durationSec:300,moves:12,wallHits:2}]},
       users:{version:3,users:[bob]},
       settings:{standard:350,advanced:240,expert:180,version:2},
       audit:{entries:[{at:1,uid:admin.uid,target:'player',op:'create',status:'applied'}]},
@@ -40,6 +47,7 @@ async function settings(t,session=admin,url='https://game.example/settings.html'
     const res=path==='/api/login'?admin:data[b.op]||{ok:true};
     return {ok:!!signedIn,status:signedIn?200:401,json:async()=>res};
   };
+  w.SVGElement && (w.SVGElement.prototype.getBoundingClientRect ||= () => ({left:0,top:0,width:640,height:220}));
   w.eval(page('settings.js'));
   await wait();
   return {$,w,requests,query,tabs,click,tab};
@@ -75,6 +83,29 @@ test('HTTPS session and active admin actions',async t=>{
   await click('#timers button'); assert.equal(requests.find(r=>r.op==='settingsSave').advanced,275);
   await tab('history');
   assert.equal(query('#sessions img'),null);
+  assert.equal(query('#historyStats img')||query('#playerRows img')||query('#timeChart img'),null);
+  const tiles=$('historyStats').textContent;
+  for (const want of ['Total games','3','67%','2 of 3 games','Best completion time','1:30','12.3 moves'])
+    assert.ok(tiles.includes(want),'tile text: '+want);
+  assert.equal(w.document.querySelectorAll('#timeChart svg circle').length,3);
+  assert.equal(w.document.querySelectorAll('#timeChart svg circle[fill="var(--chart-surface)"]').length,1);   // time-out = hollow
+  assert.equal(w.document.querySelectorAll('#countChart svg path.series').length,2);
+  assert.equal($('playerRows').children.length,2);
+  assert.equal($('playerProgress').hidden,false);
+  assert.ok([...$('historyPlayer').options].some(o=>o.value===profile.id));
+  $('historyFrom').value='2026-12-01'; $('historyTo').value='2026-12-31'; $('historyPlayer').value=profile.id;
+  await click('#filters button');
+  const asked=requests.filter(r=>r.op==='historyStats').at(-1);
+  assert.equal(asked.playerId,profile.id);
+  assert.ok(Number.isInteger(asked.from)&&Number.isInteger(asked.to)&&asked.from<asked.to);
+  assert.equal(requests.filter(r=>r.op==='history').at(-1).from,asked.from);
+  $('historyFrom').value='2026-12-31'; $('historyTo').value='2026-12-01';
+  const before=requests.length;
+  await click('#filters button');
+  assert.equal(requests.length,before);                                 // wrong order: nothing asked
+  assert.match($('notice').textContent,/From date/);
+  $('historyFrom').value=''; $('historyTo').value=''; $('historyPlayer').value='';
+  await click('#filters button');
   await click('#more');
   assert.equal(requests.at(-1).cursor,'S-000002');
   w.confirm=()=>false;

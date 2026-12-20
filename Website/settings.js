@@ -349,24 +349,164 @@
     $(list).append(row);
     return row;
   }
-  let filters, cursor;
+  /* ----- Game history & player progress (real data from Firebase /sessions,
+   * read through the gateway's history / historyStats operations) ----- */
+  let filters, cursor, olderLoaded = false, historyTimer;
+  const mmss = sec => Number.isFinite(sec) ? Math.floor(sec / 60) + ':' + String(Math.round(sec % 60)).padStart(2, '0') : '—';
+  const day = at => at ? new Date(at).toLocaleDateString() : 'no date';
+  const gameType = s => [s.puzzle === 'maze' ? 'Maze' : s.puzzle, s.mode === 'movement' ? 'movement' : s.mode, 'level ' + s.level]
+    .filter(Boolean).join(' · ');
+  const dateMs = (value, endOfDay) => {
+    if (!value) return undefined;
+    const [y, m, d] = value.split('-').map(Number);
+    return endOfDay ? new Date(y, m - 1, d, 23, 59, 59, 999).getTime() : new Date(y, m - 1, d).getTime();
+  };
+  function readFilters() {
+    const f = {};
+    const playerId = $('historyPlayer').value;
+    if (playerId && user.role !== 'player') f.playerId = playerId;
+    if ($('result').value) f.result = $('result').value;
+    const from = dateMs($('historyFrom').value, false), to = dateMs($('historyTo').value, true);
+    if (from !== undefined) f.from = from;
+    if (to !== undefined) f.to = to;
+    if (f.from !== undefined && f.to !== undefined && f.from > f.to) throw new Error('The From date must be before the To date.');
+    return f;
+  }
+
+  function tile(label, value, detail) {
+    const box = document.createElement('div');
+    const dt = document.createElement('dt'); dt.textContent = label;
+    const dd = document.createElement('dd'); dd.textContent = value;
+    if (detail) { const small = document.createElement('small'); small.textContent = detail; dd.append(small); }
+    box.append(dt, dd);
+    return box;
+  }
+  function renderStats(st) {
+    const best = st.bestTime;
+    $('historyStats').replaceChildren(
+      tile('Total games', String(st.totalGames), st.totalGames ? st.successes + ' finished in time' : 'No games match'),
+      tile('Success rate', st.successRate === null ? '—' : Math.round(st.successRate * 100) + '%',
+        st.totalGames ? st.successes + ' of ' + st.totalGames + ' games' : ''),
+      tile('Best completion time', best ? mmss(best.durationSec) : '—', best ? best.playerName + ' · ' + day(best.endedAt) : 'No finished game yet'),
+      tile('Average per game', st.averageMoves === null ? '—' : st.averageMoves + ' moves',
+        st.averageWallHits === null ? '' : st.averageWallHits + ' wall hits' + (st.averageSuccessSec === null ? '' : ' · ' + mmss(st.averageSuccessSec) + ' when finished')));
+    $('historyNote').textContent = (st.truncated ? 'Only the newest 5000 sessions are counted. ' : '') +
+      'Saved games from Firebase. Games played offline appear here once the console has uploaded them; this view refreshes every 30 seconds.';
+    const rows = st.players.length > 1 && user.role !== 'player' ? st.players : [];
+    $('playerProgress').hidden = !rows.length;
+    $('playerRows').replaceChildren(...rows.map(p => {
+      const tr = document.createElement('tr');
+      for (const v of [p.playerName, String(p.games), Math.round(100 * p.successes / p.games) + '%', mmss(p.bestTimeSec)]) {
+        const td = document.createElement('td'); td.textContent = v; tr.append(td);
+      }
+      return tr;
+    }));
+    const games = st.series;
+    lineChart($('timeChart'), games, [{ name: 'Time', css: 'var(--series-1)', value: g => g.durationSec, text: mmss }],
+      g => g.result === 'SUCCESS', 'Completion time');
+    lineChart($('countChart'), games, [
+      { name: 'Moves', css: 'var(--series-1)', value: g => g.moves, text: String },
+      { name: 'Wall hits', css: 'var(--series-2)', value: g => g.wallHits, text: String }], () => true, 'Moves and wall hits');
+  }
+
+  /* Small SVG line chart (no library: the site works without a CDN). Thin 2 px
+   * lines, 8 px markers (hollow = time ran out), recessive grid, one y axis,
+   * crosshair + tooltip on hover and with the arrow keys. */
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  const el = (name, attrs, parent) => {
+    const n = document.createElementNS(SVGNS, name);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (parent) parent.append(n);
+    return n;
+  };
+  const niceMax = v => { const p = 10 ** Math.floor(Math.log10(Math.max(v, 1))); return [1, 2, 2.5, 5, 10].map(m => m * p).find(x => x >= v); };
+  function lineChart(fig, games, series, filled, title) {
+    const plot = fig.querySelector('.plot');
+    plot.replaceChildren();
+    fig.querySelector('.chart-key').hidden = !games.length;
+    if (!games.length) { const p = document.createElement('p'); p.className = 'note'; p.textContent = 'No games to show.'; plot.append(p); return; }
+    const W = 640, H = 220, L = 44, R = series.length > 1 ? 70 : 16, T = 10, B = 30;
+    const yMax = niceMax(Math.max(...series.flatMap(s => games.map(s.value))));
+    const x = i => games.length === 1 ? L + (W - L - R) / 2 : L + i * (W - L - R) / (games.length - 1);
+    const y = v => T + (H - T - B) * (1 - v / yMax);
+    const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', tabindex: '0',
+      'aria-label': `${title}, ${games.length} games from ${day(games[0].endedAt)} to ${day(games.at(-1).endedAt)}. Use the arrow keys to read each game; the list below has every value.` }, plot);
+    for (let k = 0; k <= 4; k++) {
+      const v = yMax * k / 4;
+      el('line', { class: 'grid', x1: L, x2: W - R, y1: y(v), y2: y(v) }, svg);
+      el('text', { class: 'axis-label', x: L - 6, y: y(v) + 4, 'text-anchor': 'end' }, svg).textContent = series[0].text(v);
+    }
+    const xl = (i, anchor) => { el('text', { class: 'axis-label', x: x(i), y: H - 8, 'text-anchor': anchor }, svg).textContent = day(games[i].endedAt); };
+    xl(0, games.length === 1 ? 'middle' : 'start');
+    if (games.length > 1) xl(games.length - 1, 'end');
+    for (const s of series) {
+      if (games.length > 1)
+        el('path', { class: 'series', stroke: s.css, d: games.map((g, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(s.value(g)).toFixed(1)).join('') }, svg);
+      if (games.length <= 60)                                   // markers only while they stay readable
+        games.forEach((g, i) => {
+          const hollow = !filled(g);
+          el('circle', { cx: x(i), cy: y(s.value(g)), r: 4, fill: hollow ? 'var(--chart-surface)' : s.css,
+            stroke: hollow ? s.css : 'var(--chart-surface)', 'stroke-width': 2 }, svg);
+        });
+      if (series.length > 1)                                    // direct label at the line end, in text ink
+        el('text', { class: 'end-label', x: x(games.length - 1) + 8, y: y(s.value(games.at(-1))) + 4 }, svg).textContent = s.name;
+    }
+    const hair = el('line', { class: 'crosshair', y1: T, y2: H - B, visibility: 'hidden' }, svg);
+    const tip = document.createElement('div');
+    tip.className = 'tip'; tip.hidden = true; tip.setAttribute('role', 'status');
+    plot.append(tip);
+    let at = -1;
+    function show(i) {
+      at = Math.max(0, Math.min(games.length - 1, i));
+      const g = games[at];
+      hair.setAttribute('x1', x(at)); hair.setAttribute('x2', x(at)); hair.setAttribute('visibility', 'visible');
+      tip.replaceChildren();
+      const head = document.createElement('div');
+      head.textContent = `${g.sessionId} · ${g.playerName} · ${day(g.endedAt)}`;
+      tip.append(head);
+      for (const s of series) {
+        const line = document.createElement('div');
+        const strong = document.createElement('strong'); strong.textContent = s.text(s.value(g));
+        line.append(strong, ' ' + s.name.toLowerCase());
+        tip.append(line);
+      }
+      const result = document.createElement('div');
+      result.textContent = g.result === 'SUCCESS' ? 'Finished in time' : 'Time ran out';
+      tip.append(result);
+      tip.hidden = false;
+      const box = svg.getBoundingClientRect(), px = x(at) / W * box.width;
+      tip.style.left = Math.min(Math.max(0, px + 12), Math.max(0, box.width - tip.offsetWidth)) + 'px';
+      tip.style.top = '8px';
+    }
+    function hide() { tip.hidden = true; hair.setAttribute('visibility', 'hidden'); }
+    svg.addEventListener('pointermove', e => {
+      const box = svg.getBoundingClientRect(), vx = (e.clientX - box.left) / box.width * W;
+      show(games.length === 1 ? 0 : Math.round((vx - L) / ((W - L - R) / (games.length - 1))));
+    });
+    svg.addEventListener('pointerleave', hide);
+    svg.addEventListener('blur', hide);
+    svg.addEventListener('keydown', e => {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); show(at < 0 ? games.length - 1 : at + (e.key === 'ArrowRight' ? 1 : -1)); }
+      if (e.key === 'Escape') hide();
+    });
+  }
+
   async function historyPage(append) {
     if (!append) {
-      filters = {};
-      const playerId = $('historyPlayer').value.trim();
-      if (playerId && user.role !== 'player') filters.playerId = playerId;
-      if ($('result').value) filters.result = $('result').value;
-      cursor = null;
+      filters = readFilters();
+      cursor = null; olderLoaded = false;
+      const stats = api('historyStats', filters);
       $('sessions').replaceChildren();
-    }
+      renderStats(await stats);
+    } else olderLoaded = true;
     $('more').hidden = true;
     const d = await api('history', { ...filters, ...(cursor ? {cursor} : {}) });
     cursor = d.cursor;
     $('more').hidden = !cursor;
     for (const s of d.sessions) {
-      const row = record('sessions', [s.sessionId, s.playerName, s.result].join(' · '), [
-        [s.playerId, time(s.endedAt)].join(' · '),
-        [s.durationSec + 's', s.moves + ' moves', s.wallHits + ' wall hits', s.pauses + ' pauses', 'Level ' + s.level].join(' · ')
+      const row = record('sessions', [s.sessionId, s.playerName, s.result === 'SUCCESS' ? 'Success' : 'Time out'].join(' · '), [
+        [time(s.endedAt), gameType(s), s.playerId].join(' · '),
+        [mmss(s.durationSec) + ' (' + s.durationSec + ' s)', s.moves + ' moves', s.wallHits + ' wall hits', s.pauses + ' pauses'].join(' · ')
       ]);
       if (user.role === 'admin') {
         const button = document.createElement('button');
@@ -389,8 +529,16 @@
   async function loadHistory() {
     if (user.role !== 'player') {
       const d = await api('players');
-      $('knownPlayers').replaceChildren(...d.players.map(p => new Option(p.name, p.id)));
+      const keep = $('historyPlayer').value;
+      $('historyPlayer').replaceChildren(new Option('All players', ''),
+        ...d.players.map(p => new Option(p.name + (p.active ? '' : ' (inactive)'), p.id)));
+      $('historyPlayer').value = d.players.some(p => p.id === keep) ? keep : '';
     }
+    clearInterval(historyTimer);
+    historyTimer = setInterval(() => {           // offline games appear once the console has uploaded them
+      if (section !== 'history' || document.hidden || busy || olderLoaded) return;
+      historyPage(false).catch(() => {});
+    }, 30000);
     return historyPage(false);
   }
   $('filters').onsubmit = e => { e.preventDefault(); task(() => historyPage(false)); };

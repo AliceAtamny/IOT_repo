@@ -144,6 +144,55 @@ async function exercise(db) {
 }
 
 test('admin, assigned facilitator, player, scan provenance, history, sessions and revocation', () => exercise(memoryDb()));
+test('history statistics: scope, filters, best time, success rate, late uploads without duplicates', async () => {
+  const db = memoryDb();
+  const {api,root,add} = await setup(db);
+  await root('create',{version:0,name:'Dana',level:1},{card:'ABCDEF01'});
+  await root('create',{version:1,name:'Nour',level:1},{card:'EFAA0011'});
+  const players = (await root('players')).players;
+  const dana = players.find(p => p.name === 'Dana').id, nour = players.find(p => p.name === 'Nour').id;
+  const f = await add('facilitator','Tutor',{assigned:[dana],permissions:['sessions']});
+  const day = 86400000, t0 = Date.UTC(2026,11,1);
+  const game = (n,playerId,playerName,result,durationSec,endedAt) => ({sessionId:'S-'+String(n).padStart(6,'0'),playerId,playerName,
+    puzzle:'maze',mode:'movement',level:1,mazeSize:5,result,durationSec,moves:10+n,wallHits:n%3,pauses:0,...(endedAt===null?{}:{endedAt})});
+  const rows = [game(1,dana,'Dana','TIMEOUT',300,t0), game(2,dana,'Dana','SUCCESS',140,t0+day), game(3,nour,'Nour','SUCCESS',90,t0+day),
+                game(4,dana,'Dana','SUCCESS',95,t0+3*day), game(5,dana,'Dana','SUCCESS',120,null)];
+  for (const r of rows) await db.ref('sessions/'+r.sessionId).set(r);
+  const stats = (uid,f2={}) => api.run(uid,{op:'historyStats',...f2});
+
+  const all = await stats('owner');
+  assert.equal(all.totalGames,5);
+  assert.equal(all.successes,4);
+  assert.equal(all.successRate,0.8);
+  assert.deepEqual([all.bestTime.durationSec,all.bestTime.playerName],[90,'Nour']);
+  assert.deepEqual(all.series.map(s => s.sessionId),['S-000001','S-000002','S-000003','S-000004','S-000005']);   // play order
+  assert.equal(all.players.length,2);
+
+  const mine = await stats(f.uid);                         // the facilitator sees only Dana
+  assert.equal(mine.totalGames,4);
+  assert(mine.series.every(s => s.playerName === 'Dana'));
+  assert.equal(mine.bestTime.durationSec,95);
+  await assert.rejects(stats(f.uid,{playerId:nour}),{status:403});
+
+  const ranged = await stats('owner',{from:t0+day,to:t0+2*day});
+  assert.deepEqual(ranged.series.map(s => s.sessionId),['S-000002','S-000003']);   // no-clock game excluded by a date filter
+  const list = await api.run('owner',{op:'history',from:t0+day,to:t0+2*day});
+  assert.deepEqual(list.sessions.map(s => s.sessionId),['S-000003','S-000002']);
+  await assert.rejects(stats('owner',{from:5,to:1}),{status:400});
+  await assert.rejects(stats('owner',{from:'yesterday'}),{status:400});
+
+  // An offline game uploaded later (and once more after a reset) is one game.
+  const late = game(6,dana,'Dana','SUCCESS',80,t0+4*day);
+  await db.ref('sessions/'+late.sessionId).set(late);
+  await db.ref('sessions/'+late.sessionId).set(late);
+  const after = await stats('owner',{playerId:dana});
+  assert.equal(after.totalGames,5);
+  assert.equal(after.bestTime.durationSec,80);
+  assert.equal(after.series.filter(s => s.sessionId === 'S-000006').length,1);
+
+  const empty = await stats('owner',{result:'SUCCESS',from:t0+30*day});
+  assert.deepEqual([empty.totalGames,empty.successRate,empty.bestTime],[0,null,null]);
+});
 test('concurrent stale changes cannot remove the last enabled admin', async () => {
   const {root,add,list} = await setup();
   const second = await add('admin','Peer');
