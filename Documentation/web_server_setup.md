@@ -275,19 +275,24 @@ Once, right after an upload, the board stopped answering just after the Firebase
 did not happen again. If it happens on the console, press EN and keep the Serial log.
 
 Changes to Nour's code while merging:
-- PN532 read every 0.3 s with a 60 ms timeout and only in IDLE (her test waited 500 ms and had `delay(3000)`,
-  which would freeze the website and the game).
+- PN532 read without blocking, only in IDLE: the search command is started once and the reader's "ready" status is
+  checked every 50 ms. Do not call `readPassiveTargetID()` in `loop()`: with no card on the reader the Seeed library
+  blocks for about 7 s, and the website shows "Disconnected" after 6 s of silence.
 - UID as uppercase hex without spaces (`04A1B2C3`), as the protocol and the card list need.
 - Missing reader = warning on Serial and screen, not an endless stop.
-- Adafruit PN532 library (Library Manager) instead of Seeed's, matching `console_pins.h` (IRQ/RESET -1).
+- PN532 library by Seeed Studio (<https://github.com/Seeed-Studio/PN532>), the one that reads cards on Nour's board.
+- Display: the maze from `MAZE_ART` (same as the website), player, timer, steps / wall hits and result. A move redraws
+  two cells, not the whole screen.
 
-**Open points for Nour (TODO in the code):**
-1. PN532 pins: `console_pins.h` says SDA 14 / SCL 13, her Dec 16 test uses 25 / 26 (also the amplifier's pins).
-   The sketch follows the test; fix whichever is wrong.
-2. Real card UIDs in `CARDS` (an unknown card prints its UID on Serial and on the screen).
-3. Maze drawing, LEDs and sound; Jawad's ESP-NOW receiver calls `tilt()` / `pressButton()`.
-4. **Flash is 96 % full** (1,264,225 of 1,310,720 bytes). Before adding more, set
+**2026-12-20:** pins now come only from `console_pins.h` (PN532 on SDA 25 / SCL 26), and Nour's card (`8B4D5E4F`) is
+registered. Compiled with ESP32 core 3.3.12 and run in a PC simulation against the real website; not yet run on the board.
+
+**Open points (TODO in the code):**
+1. More real card UIDs in `CARDS` (an unknown card prints its UID on Serial and on the screen).
+2. LEDs and sound (Nour); Jawad's ESP-NOW receiver calls `tilt()` / `pressButton()`. Until then the robot moves with
+   the Serial keys, and the website shows the hand module as "Linked" because `handConnected` is fixed to `true`.
+3. **Flash is 96 % full** (1,266,041 of 1,310,720 bytes). Set
    **Tools → Partition Scheme → "Huge APP (3MB No OTA/1MB SPIFFS)"** (no SPIFFS/OTA is used).
 
 Libraries: ESP Async WebServer, Async TCP, ArduinoJson 7, FirebaseClient 2, Adafruit ILI9341, Adafruit GFX,
-Adafruit PN532. Credentials stay in `ESP32/secrets_local.h` (git-ignored, copied by `tools/build_website.py`).
+PN532 by Seeed Studio. Credentials stay in `ESP32/secrets_local.h` (git-ignored, copied by `tools/build_website.py`).

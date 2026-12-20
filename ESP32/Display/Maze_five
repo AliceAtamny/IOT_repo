@@ -1,0 +1,721 @@
+
+#include <SPI.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_ILI9341.h>
+
+#define NFC_INTERFACE_I2C
+#include <PN532_I2C.h>
+#include <PN532.h>
+
+// =================================
+// TFT PINS
+// =================================
+
+#define TFT_CS    5
+#define TFT_DC    15
+#define TFT_RST   4
+#define TFT_SCLK  18
+#define TFT_MOSI  23
+#define TFT_MISO  19
+#define TOUCH_CS  21
+
+// =================================
+// NFC PINS
+// =================================
+
+#define NFC_SDA 25
+#define NFC_SCL 26
+
+Adafruit_ILI9341 tft(TFT_CS, TFT_DC, TFT_RST);
+
+PN532_I2C pn532_i2c(Wire);
+PN532 nfc(pn532_i2c);
+
+// =================================
+// PLAYER DATABASE
+// =================================
+
+struct Player {
+  String uid;
+  String name;
+};
+
+const Player players[] = {
+  {"8B4D5E4F", "Nour"}
+};
+
+const int PLAYER_COUNT =
+  sizeof(players) / sizeof(players[0]);
+
+String playerId = "";
+String playerName = "";
+
+bool playerIdentified = false;
+
+// =================================
+// GAME STATE
+// =================================
+
+bool gameStarted = false;
+bool gameFinished = false;
+
+// =================================
+// MAZE SETTINGS
+// =================================
+
+const int ROWS = 5;
+const int COLS = 5;
+
+const int CELL_SIZE = 40;
+const int MAZE_X = 20;
+const int MAZE_Y = 65;
+
+// 0 = free cell
+// 1 = wall
+
+const int maze[ROWS][COLS] = {
+  {0, 0, 1, 0, 0},
+  {1, 0, 1, 0, 1},
+  {0, 0, 0, 0, 0},
+  {0, 1, 1, 1, 0},
+  {0, 0, 0, 1, 0}
+};
+
+// Player position
+int playerRow = 0;
+int playerCol = 0;
+
+// Goal position
+const int GOAL_ROW = 4;
+const int GOAL_COL = 4;
+
+// =================================
+// MAZE COLORS
+// =================================
+
+#define COLOR_PATH   0xDEFB
+#define COLOR_WALL   0x632C
+#define COLOR_PLAYER ILI9341_BLUE
+#define COLOR_GOAL   ILI9341_GREEN
+
+// =================================
+// SCREEN HEADER
+// =================================
+
+void drawHeader() {
+
+  tft.fillScreen(ILI9341_NAVY);
+
+  tft.fillRect(
+    0, 0, 240, 40,
+    ILI9341_DARKCYAN
+  );
+
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setTextSize(3);
+  tft.setCursor(30, 9);
+  tft.println("ESCAPE BOX");
+}
+
+// =================================
+// WAITING SCREEN
+// =================================
+
+void showWaiting() {
+
+  drawHeader();
+
+  tft.drawRoundRect(
+    85, 80, 70, 50, 5,
+    ILI9341_CYAN
+  );
+
+  tft.fillRect(
+    95, 90, 20, 15,
+    ILI9341_CYAN
+  );
+
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setTextSize(2);
+
+  tft.setCursor(36, 165);
+  tft.println("Scan your card");
+
+  tft.setCursor(12, 200);
+  tft.println("Waiting for player");
+
+  tft.setTextColor(ILI9341_YELLOW);
+  tft.setCursor(65, 280);
+  tft.println("NFC READY");
+}
+
+// =================================
+// WELCOME SCREEN
+// =================================
+
+void showWelcome() {
+
+  drawHeader();
+
+  tft.drawCircle(
+    120, 90, 28,
+    ILI9341_GREEN
+  );
+
+  tft.drawLine(
+    105, 90, 115, 100,
+    ILI9341_GREEN
+  );
+
+  tft.drawLine(
+    115, 100, 137, 78,
+    ILI9341_GREEN
+  );
+
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setTextSize(3);
+  tft.setCursor(57, 135);
+  tft.println("Welcome");
+
+  tft.setTextColor(ILI9341_GREEN);
+  tft.setTextSize(4);
+  tft.setCursor(60, 175);
+  tft.print(playerName);
+  tft.println("!");
+
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setTextSize(2);
+  tft.setCursor(15, 230);
+  tft.println(playerId);
+
+  tft.setTextColor(ILI9341_YELLOW);
+  tft.setTextSize(2);
+  tft.setCursor(18, 275);
+  tft.println("Waiting for START");
+
+  tft.setTextSize(1);
+  tft.setCursor(65, 300);
+  tft.println("Send G to start");
+}
+
+// =================================
+// UNKNOWN CARD SCREEN
+// =================================
+
+void showUnknownCard() {
+
+  drawHeader();
+
+  tft.setTextColor(ILI9341_RED);
+  tft.setTextSize(3);
+  tft.setCursor(12, 110);
+  tft.println("Unknown Card");
+
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setTextSize(2);
+  tft.setCursor(25, 170);
+  tft.println("Not registered");
+
+  delay(2000);
+
+  showWaiting();
+}
+
+// =================================
+// CONVERT UID TO STRING
+// =================================
+
+String uidToString(
+  uint8_t *uid,
+  uint8_t uidLength
+) {
+
+  String result = "";
+
+  for (uint8_t i = 0; i < uidLength; i++) {
+
+    if (uid[i] < 0x10) {
+      result += "0";
+    }
+
+    result += String(uid[i], HEX);
+  }
+
+  result.toUpperCase();
+
+  return result;
+}
+
+// =================================
+// IDENTIFY PLAYER
+// =================================
+
+void identifyPlayer(String scannedUID) {
+
+  Serial.println("CARD DETECTED!");
+  Serial.println("UID: " + scannedUID);
+
+  for (int i = 0; i < PLAYER_COUNT; i++) {
+
+    if (players[i].uid == scannedUID) {
+
+      playerId = players[i].uid;
+      playerName = players[i].name;
+
+      playerIdentified = true;
+
+      Serial.println("PLAYER IDENTIFIED!");
+      Serial.println("Name: " + playerName);
+      Serial.println("Send G to start maze");
+
+      showWelcome();
+
+      return;
+    }
+  }
+
+  Serial.println("UNKNOWN CARD!");
+
+  showUnknownCard();
+}
+
+// =================================
+// READ NFC CARD
+// =================================
+
+void scanCard() {
+
+  uint8_t uid[7] = {0};
+  uint8_t uidLength = 0;
+
+  bool detected = nfc.readPassiveTargetID(
+    PN532_MIFARE_ISO14443A,
+    uid,
+    &uidLength,
+    500
+  );
+
+  if (detected &&
+      uidLength > 0 &&
+      uidLength <= sizeof(uid)) {
+
+    String scannedUID =
+      uidToString(uid, uidLength);
+
+    identifyPlayer(scannedUID);
+  }
+}
+
+// =================================
+// DRAW ONE MAZE CELL
+// =================================
+
+void drawCell(int row, int col) {
+
+  int x = MAZE_X + col * CELL_SIZE;
+  int y = MAZE_Y + row * CELL_SIZE;
+
+  uint16_t color = COLOR_PATH;
+
+  // Wall
+  if (maze[row][col] == 1) {
+    color = COLOR_WALL;
+  }
+
+  // Goal
+  else if (row == GOAL_ROW &&
+           col == GOAL_COL) {
+    color = COLOR_GOAL;
+  }
+
+  // Draw cell background
+  tft.fillRect(
+    x, y,
+    CELL_SIZE - 1,
+    CELL_SIZE - 1,
+    color
+  );
+
+  // Draw wall symbol
+  if (maze[row][col] == 1) {
+
+    tft.drawLine(
+      x + 5, y + 5,
+      x + 34, y + 34,
+      ILI9341_DARKGREY
+    );
+
+    tft.drawLine(
+      x + 34, y + 5,
+      x + 5, y + 34,
+      ILI9341_DARKGREY
+    );
+  }
+
+  // Draw goal flag
+  if (row == GOAL_ROW &&
+      col == GOAL_COL) {
+
+    tft.drawLine(
+      x + 10, y + 8,
+      x + 10, y + 30,
+      ILI9341_BLACK
+    );
+
+    tft.fillTriangle(
+      x + 10, y + 8,
+      x + 30, y + 15,
+      x + 10, y + 22,
+      ILI9341_WHITE
+    );
+  }
+
+  // Draw player robot
+  if (row == playerRow &&
+      col == playerCol) {
+
+    int centerX = x + CELL_SIZE / 2;
+    int centerY = y + CELL_SIZE / 2;
+
+    tft.fillCircle(
+      centerX, centerY, 14,
+      COLOR_PLAYER
+    );
+
+    tft.drawCircle(
+      centerX, centerY, 14,
+      ILI9341_WHITE
+    );
+
+    tft.fillRoundRect(
+      centerX - 9,
+      centerY - 7,
+      18, 14, 3,
+      ILI9341_WHITE
+    );
+
+    // Robot eyes
+    tft.fillCircle(
+      centerX - 4,
+      centerY - 1,
+      2, ILI9341_BLACK
+    );
+
+    tft.fillCircle(
+      centerX + 4,
+      centerY - 1,
+      2, ILI9341_BLACK
+    );
+  }
+}
+
+// =================================
+// DISPLAY GAME STATUS
+// =================================
+
+void showMazeStatus(
+  const char *message,
+  uint16_t color
+) {
+
+  tft.fillRect(
+    0, 270, 240, 50,
+    ILI9341_NAVY
+  );
+
+  tft.setTextColor(color);
+  tft.setTextSize(2);
+  tft.setCursor(8, 278);
+  tft.println(message);
+
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setTextSize(1);
+  tft.setCursor(8, 305);
+  tft.print("Player: ");
+  tft.println(playerName);
+}
+
+// =================================
+// DRAW FULL MAZE
+// =================================
+
+void drawMaze() {
+
+  drawHeader();
+
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setTextSize(2);
+  tft.setCursor(20, 47);
+  tft.println("Maze - 5 x 5");
+
+  for (int row = 0; row < ROWS; row++) {
+
+    for (int col = 0; col < COLS; col++) {
+
+      drawCell(row, col);
+    }
+  }
+
+  showMazeStatus(
+    "Reach the goal",
+    ILI9341_WHITE
+  );
+}
+
+// =================================
+// START GAME
+// =================================
+
+void startGame() {
+
+  if (!playerIdentified || gameStarted) {
+    return;
+  }
+
+  playerRow = 0;
+  playerCol = 0;
+
+  gameStarted = true;
+  gameFinished = false;
+
+  drawMaze();
+
+  Serial.println("====================");
+  Serial.println("MAZE STARTED!");
+  Serial.println("W = UP");
+  Serial.println("S = DOWN");
+  Serial.println("A = LEFT");
+  Serial.println("D = RIGHT");
+  Serial.println("====================");
+}
+
+// =================================
+// CHECK VALID MOVEMENT
+// =================================
+
+bool isValidMove(int row, int col) {
+
+  // Check maze boundaries
+  if (row < 0 || row >= ROWS ||
+      col < 0 || col >= COLS) {
+
+    Serial.println("BLOCKED: Outside maze");
+
+    showMazeStatus(
+      "Outside maze",
+      ILI9341_RED
+    );
+
+    return false;
+  }
+
+  // Check wall
+  if (maze[row][col] == 1) {
+
+    Serial.println("BLOCKED: Wall");
+
+    showMazeStatus(
+      "Wall blocked",
+      ILI9341_RED
+    );
+
+    return false;
+  }
+
+  return true;
+}
+
+// =================================
+// CHECK IF PLAYER REACHED GOAL
+// =================================
+
+void checkGoal() {
+
+  if (playerRow == GOAL_ROW &&
+      playerCol == GOAL_COL) {
+
+    gameFinished = true;
+
+    showMazeStatus(
+      "SUCCESS!",
+      ILI9341_GREEN
+    );
+
+    Serial.println("====================");
+    Serial.println("MAZE SOLVED!");
+    Serial.println("Goal reached!");
+    Serial.println("Player: " + playerName);
+    Serial.println("====================");
+  }
+}
+
+// =================================
+// MOVE PLAYER
+// =================================
+
+void movePlayer(int deltaRow, int deltaCol) {
+
+  if (!gameStarted || gameFinished) {
+    return;
+  }
+
+  int newRow = playerRow + deltaRow;
+  int newCol = playerCol + deltaCol;
+
+  // Reject illegal movement
+  if (!isValidMove(newRow, newCol)) {
+    return;
+  }
+
+  // Save previous position
+  int oldRow = playerRow;
+  int oldCol = playerCol;
+
+  // Update player position
+  playerRow = newRow;
+  playerCol = newCol;
+
+  // Redraw only the affected cells
+  drawCell(oldRow, oldCol);
+  drawCell(playerRow, playerCol);
+
+  showMazeStatus(
+    "Valid move",
+    ILI9341_WHITE
+  );
+
+  Serial.print("Player position: (");
+  Serial.print(playerRow);
+  Serial.print(", ");
+  Serial.print(playerCol);
+  Serial.println(")");
+
+  checkGoal();
+}
+
+// =================================
+// SERIAL COMMANDS FOR TESTING
+// =================================
+
+void handleSerialCommands() {
+
+  while (Serial.available() > 0) {
+
+    char command = Serial.read();
+
+    switch (command) {
+
+      case 'G':
+      case 'g':
+        startGame();
+        break;
+
+      case 'W':
+      case 'w':
+        movePlayer(-1, 0);
+        break;
+
+      case 'S':
+      case 's':
+        movePlayer(1, 0);
+        break;
+
+      case 'A':
+      case 'a':
+        movePlayer(0, -1);
+        break;
+
+      case 'D':
+      case 'd':
+        movePlayer(0, 1);
+        break;
+
+      default:
+        break;
+    }
+  }
+}
+
+// =================================
+// SETUP
+// =================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  delay(1000);
+
+  // Disable touch controller
+  pinMode(TOUCH_CS, OUTPUT);
+  digitalWrite(TOUCH_CS, HIGH);
+
+  // Initialize TFT
+  SPI.begin(
+    TFT_SCLK,
+    TFT_MISO,
+    TFT_MOSI
+  );
+
+  tft.begin(10000000);
+  tft.setRotation(0);
+  tft.setTextWrap(false);
+
+  tft.fillScreen(ILI9341_BLACK);
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setTextSize(2);
+  tft.setCursor(20, 100);
+  tft.println("Starting NFC...");
+
+  // Initialize NFC
+  Wire.begin(NFC_SDA, NFC_SCL);
+  Wire.setClock(100000);
+
+  nfc.begin();
+
+  uint32_t version = nfc.getFirmwareVersion();
+
+  if (!version) {
+
+    Serial.println("PN532 NOT FOUND!");
+
+    tft.fillScreen(ILI9341_RED);
+    tft.setCursor(20, 100);
+    tft.println("NFC NOT FOUND");
+
+    while (true) {
+      delay(1000);
+    }
+  }
+
+  Serial.println("PN532 detected!");
+
+  nfc.SAMConfig();
+
+  showWaiting();
+
+  Serial.println("Scan your card...");
+}
+
+// =================================
+// MAIN LOOP
+// =================================
+
+void loop() {
+
+  // Wait for player identification
+  if (!playerIdentified) {
+
+    scanCard();
+
+    delay(100);
+
+    return;
+  }
+
+  // Handle game commands
+  handleSerialCommands();
+
+  delay(10);
+}

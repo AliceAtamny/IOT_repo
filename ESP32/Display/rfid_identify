@@ -1,0 +1,380 @@
+
+#include <SPI.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_ILI9341.h>
+
+#define NFC_INTERFACE_I2C
+#include <PN532_I2C.h>
+#include <PN532.h>
+
+// ===== TFT DISPLAY =====
+
+#define TFT_CS    5
+#define TFT_DC    15
+#define TFT_RST   4
+#define TFT_SCLK  18
+#define TFT_MOSI  23
+#define TFT_MISO  19
+#define TOUCH_CS  21
+
+// ===== NFC =====
+
+#define NFC_SDA 25
+#define NFC_SCL 26
+
+Adafruit_ILI9341 tft(TFT_CS, TFT_DC, TFT_RST);
+
+PN532_I2C pn532_i2c(Wire);
+PN532 nfc(pn532_i2c);
+
+// ===== REGISTERED PLAYER =====
+
+const String REGISTERED_UID = "8B4D5E4F";
+const String REGISTERED_NAME = "Nour";
+
+// ===== CURRENT PLAYER =====
+
+String playerId = "";
+String playerName = "";
+
+bool playerIdentified = false;
+
+// ==============================
+// DRAW HEADER
+// ==============================
+
+void drawHeader() {
+  tft.fillScreen(ILI9341_NAVY);
+
+  tft.fillRect(
+    0, 0, 240, 45,
+    ILI9341_DARKCYAN
+  );
+
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setTextSize(3);
+  tft.setCursor(30, 12);
+  tft.println("ESCAPE BOX");
+}
+
+// ==============================
+// WAITING SCREEN
+// ==============================
+
+void showWaiting() {
+  drawHeader();
+
+  // Draw NFC card icon
+  tft.drawRoundRect(
+    85, 80, 70, 50, 5,
+    ILI9341_CYAN
+  );
+
+  tft.fillRect(
+    95, 90, 20, 15,
+    ILI9341_CYAN
+  );
+
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setTextSize(2);
+
+  tft.setCursor(36, 165);
+  tft.println("Scan your card");
+
+  tft.setCursor(12, 200);
+  tft.println("Waiting for player");
+
+  tft.setTextColor(ILI9341_YELLOW);
+  tft.setCursor(65, 280);
+  tft.println("NFC READY");
+}
+
+// ==============================
+// WELCOME SCREEN
+// ==============================
+
+void showWelcome() {
+  drawHeader();
+
+  // Green circle
+  tft.drawCircle(
+    120, 90, 28,
+    ILI9341_GREEN
+  );
+
+  // Green check mark
+  for (int i = 0; i < 4; i++) {
+
+    tft.drawLine(
+      105, 90 + i,
+      115, 100 + i,
+      ILI9341_GREEN
+    );
+
+    tft.drawLine(
+      115, 100 + i,
+      137, 78 + i,
+      ILI9341_GREEN
+    );
+  }
+
+  // Welcome
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setTextSize(3);
+  tft.setCursor(57, 135);
+  tft.println("Welcome");
+
+  // Player name
+  tft.setTextColor(ILI9341_GREEN);
+  tft.setTextSize(4);
+  tft.setCursor(60, 175);
+  tft.print(playerName);
+  tft.println("!");
+
+  // Player ID
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setTextSize(2);
+
+  tft.setCursor(15, 220);
+  tft.println("Player ID:");
+
+  tft.setCursor(15, 245);
+  tft.println(playerId);
+
+  // Status
+  tft.fillRect(
+    10, 275, 220, 35,
+    ILI9341_DARKGREEN
+  );
+
+  tft.setTextSize(1);
+  tft.setCursor(68, 281);
+  tft.println("PLAYER IDENTIFIED");
+
+  tft.setCursor(60, 296);
+  tft.println("Waiting for START...");
+}
+
+// ==============================
+// UNKNOWN CARD SCREEN
+// ==============================
+
+void showUnknownCard(String uidText) {
+  drawHeader();
+
+  tft.drawCircle(
+    120, 95, 28,
+    ILI9341_RED
+  );
+
+  tft.drawLine(
+    105, 80, 135, 110,
+    ILI9341_RED
+  );
+
+  tft.drawLine(
+    135, 80, 105, 110,
+    ILI9341_RED
+  );
+
+  tft.setTextColor(ILI9341_RED);
+  tft.setTextSize(3);
+  tft.setCursor(12, 150);
+  tft.println("Unknown Card");
+
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setTextSize(2);
+
+  tft.setCursor(15, 195);
+  tft.println("Not registered");
+
+  tft.setCursor(15, 230);
+  tft.println("UID:");
+
+  tft.setCursor(15, 255);
+  tft.println(uidText);
+}
+
+// ==============================
+// NFC ERROR SCREEN
+// ==============================
+
+void showNFCError() {
+  drawHeader();
+
+  tft.setTextColor(ILI9341_RED);
+  tft.setTextSize(3);
+  tft.setCursor(35, 120);
+  tft.println("NFC ERROR");
+
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setTextSize(2);
+  tft.setCursor(10, 175);
+  tft.println("Reader not found");
+}
+
+// ==============================
+// CONVERT UID TO STRING
+// ==============================
+
+String uidToString(
+  uint8_t *uid,
+  uint8_t uidLength
+) {
+  String uidText = "";
+
+  for (uint8_t i = 0; i < uidLength; i++) {
+
+    if (uid[i] < 0x10) {
+      uidText += "0";
+    }
+
+    uidText += String(uid[i], HEX);
+  }
+
+  uidText.toUpperCase();
+
+  return uidText;
+}
+
+// ==============================
+// IDENTIFY PLAYER
+// ==============================
+
+void identifyPlayer(String scannedUID) {
+
+  Serial.println("CARD DETECTED!");
+  Serial.println("UID: " + scannedUID);
+
+  if (scannedUID == REGISTERED_UID) {
+
+    playerId = scannedUID;
+    playerName = REGISTERED_NAME;
+    playerIdentified = true;
+
+    Serial.println("====================");
+    Serial.println("PLAYER IDENTIFIED!");
+    Serial.println("Name: " + playerName);
+    Serial.println("Player ID: " + playerId);
+    Serial.println("Waiting for START...");
+    Serial.println("====================");
+
+    showWelcome();
+
+  } else {
+
+    playerId = "";
+    playerName = "";
+    playerIdentified = false;
+
+    Serial.println("UNKNOWN CARD!");
+
+    showUnknownCard(scannedUID);
+
+    delay(2500);
+
+    showWaiting();
+  }
+}
+
+// ==============================
+// SETUP
+// ==============================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  delay(1000);
+
+  Serial.println("====================");
+  Serial.println("IoT Escape Box");
+  Serial.println("====================");
+
+  // Disable touch controller
+  pinMode(TOUCH_CS, OUTPUT);
+  digitalWrite(TOUCH_CS, HIGH);
+
+  // Initialize TFT
+  SPI.begin(
+    TFT_SCLK,
+    TFT_MISO,
+    TFT_MOSI
+  );
+
+  tft.begin(10000000);
+  tft.setRotation(0);
+  tft.setTextWrap(false);
+  tft.fillScreen(ILI9341_BLACK);
+
+  tft.setTextColor(ILI9341_WHITE);
+  tft.setTextSize(2);
+  tft.setCursor(20, 100);
+  tft.println("Starting NFC...");
+
+  Serial.println("TFT initialized");
+
+  // Initialize NFC
+  Wire.begin(NFC_SDA, NFC_SCL);
+  Wire.setClock(100000);
+
+  nfc.begin();
+
+  uint32_t version = nfc.getFirmwareVersion();
+
+  if (!version) {
+
+    Serial.println("PN532 NOT FOUND!");
+
+    showNFCError();
+
+    while (true) {
+      delay(1000);
+    }
+  }
+
+  Serial.println("PN532 detected!");
+
+  nfc.SAMConfig();
+
+  Serial.println("NFC initialized");
+  Serial.println("Scan your card...");
+
+  showWaiting();
+}
+
+// ==============================
+// MAIN LOOP
+// ==============================
+
+void loop() {
+
+  // Keep welcome screen after sign-in
+  if (playerIdentified) {
+    delay(100);
+    return;
+  }
+
+  uint8_t uid[7] = {0};
+  uint8_t uidLength = 0;
+
+  bool detected = nfc.readPassiveTargetID(
+    PN532_MIFARE_ISO14443A,
+    uid,
+    &uidLength,
+    500
+  );
+
+  if (detected &&
+      uidLength > 0 &&
+      uidLength <= sizeof(uid)) {
+
+    String scannedUID =
+      uidToString(uid, uidLength);
+
+    identifyPlayer(scannedUID);
+  }
+
+  delay(100);
+}
