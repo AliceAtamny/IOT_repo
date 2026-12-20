@@ -11,6 +11,11 @@
  *   Game logic (state machine, timer, fixed 5×5 maze, session IDs in NVS):
  *     the tested ConsoleTest version, unchanged.
  *
+ *   Wi-Fi settings (no reflash to change networks): wifi_manager.h (NVS, setup
+ *     hotspot), wifi_settings_ui.h (touch screen: hold the screen 3 s + admin PIN,
+ *     or hold BOOT 3 s for setup mode), wifi_settings_web.h + /settings.html.
+ *     See Documentation/wifi_configuration.md
+ *
  * NOT YET IN THIS VERSION (other tasks, marked TODO below):
  *   - maze drawing on the display (Nour)          - LEDs + speaker (Nour)
  *   - ESP-NOW receiver of the hand module (Jawad)
@@ -49,6 +54,10 @@
 #include "game_results.h"
 #include "perf_metrics.h"
 #include "espnow_perf.h"
+#include "admin_auth.h"
+#include "touch_xpt2046.h"
+#include "wifi_settings_ui.h"
+#include "wifi_settings_web.h"
 
 /* PN532 pins. TODO (Nour): console_pins.h says SDA 14 / SCL 13 (and gives 25/26
  * to the amplifier), but the newer tft_nfc_integration_test.ino (Dec 16) reads
@@ -90,6 +99,11 @@ const uint16_t RFID_TIMEOUT_MS = 60;        // short: the website and game keep 
 Adafruit_ILI9341 tft(TFT_CS, TFT_DC, TFT_RST);
 Adafruit_PN532 nfc(PN532_IRQ, PN532_RESET, &Wire);   // I2C, IRQ/RESET not wired (console_pins.h)
 bool nfcOk = false;
+TouchXpt2046 touch;                         // XPT2046 on the display PCB (T_CS = TOUCH_CS)
+WifiSettingsUi wifiUi;                      // Wi-Fi settings screens (administrators)
+const uint8_t BOOT_BUTTON_PIN = 0;          // the DevKit's BOOT button: hold 3 s = physical setup mode
+const uint32_t SETUP_HOLD_MS = 3000;
+uint32_t bootHeldSince = 0;
 
 ConsoleState game;
 Preferences prefs;
@@ -221,6 +235,15 @@ void drawScreen() {
 }
 
 /* ---------- helpers ---------- */
+/* BOOT button held 3 s (only while no game is running) = physical setup mode. */
+bool bootButtonHeld() {
+  if (digitalRead(BOOT_BUTTON_PIN) == HIGH) { bootHeldSince = 0; return false; }
+  if (!bootHeldSince) bootHeldSince = millis();
+  if (millis() - bootHeldSince < SETUP_HOLD_MS) return false;
+  bootHeldSince = 0;
+  return true;
+}
+
 void sendState() {
 #if DEBUG_MODE
   perfStateSends++;
@@ -455,9 +478,9 @@ void setup() {
   Serial.println();
   Serial.println("=== Escape Box · Console (Task 8 merge) ===");
 
-  // Display (Nour): touch controller off, hardware SPI.
-  pinMode(TOUCH_CS, OUTPUT);
-  digitalWrite(TOUCH_CS, HIGH);
+  // Display (Nour) and its touch chip, both on hardware SPI.
+  touch.begin(TOUCH_CS);                               // keeps T_CS high between reads
+  pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
   SPI.begin(TFT_SCLK, TFT_MISO, TFT_MOSI);
   tft.begin(10000000);
   tft.setRotation(TFT_ROTATION);
@@ -491,9 +514,12 @@ void setup() {
   WiFi.onEvent(perfOnWiFiEvent);
   perfWifiBeginUs = perfNowUs();
 #endif
-  connectToWiFi();
+  adminBegin();
+  wifiManagerBegin();                                  // non-blocking: saved network (NVS) in the background
   startWebServer();
   startWebSocket();
+  startWifiSettingsWeb();                              // /api/wifi/* for /settings.html (admin PIN)
+  wifiUi.begin(tft, touch, TFT_ROTATION);
   startFirebase();
   resultsOnSaved(onResultSaved);
 #if DEBUG_MODE
@@ -507,6 +533,11 @@ void loop() {
 #if DEBUG_MODE
   const int64_t loopStartUs = perfNowUs();
 #endif
+  // A reconnect attempt scans every channel and would cut the hand module's
+  // ESP-NOW link, so automatic reconnects wait while a game is being played.
+  const bool gameActive = game.state == GameState::RUNNING || game.state == GameState::WAIT_READY;
+  wifiSetQuiet(gameActive);
+  wifiManagerLoop();
   webServerLoop();
   firebaseLoop();
   resultsLoop();
@@ -532,7 +563,16 @@ void loop() {
   }
   if (game.tilt != Tilt::NONE && millis() - tiltSince >= TILT_HOLD_MS) game.tilt = Tilt::NONE;
 
-  if (screenDirty || screenKey() != shownKey) drawScreen();
+  // Wi-Fi settings (administrators): they own the screen while open.
+  if (wifiUi.active()) {
+    if (wifiUi.loop(gameActive)) screenDirty = true;       // closed: redraw the game screen
+  } else if (!gameActive) {
+    if (wifiUi.longPressed()) wifiUi.open(false);          // anyone can ask; the admin PIN decides
+    else if (bootButtonHeld()) wifiUi.open(true);          // physical setup mode
+  }
+
+  if (wifiUi.active()) { /* the settings screens are drawn by wifiUi */ }
+  else if (screenDirty || screenKey() != shownKey) drawScreen();
   else if (game.state != GameState::IDLE && game.state != GameState::ENDED && game.timeLeft != shownTimeLeft) drawTimer();
 
   webSocketLoop(game);

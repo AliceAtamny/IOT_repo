@@ -241,6 +241,11 @@ inline void espNowPerfPingerLoop() {
   }
 }
 
+/** Pongs received so far (the pinger uses it to notice a lost console and hunt channels). */
+inline uint32_t espNowPerfPongs() { return espnow_perf_detail::st().s.pongs; }
+/** Pinger: move to another Wi-Fi channel (peer channel 0 = "current", no re-add needed). */
+inline void espNowPerfSetChannel(uint8_t ch) { esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE); }
+
 /** Clears the ESP-NOW counters (pings in flight are kept). */
 inline void espNowPerfReset() {
   using namespace espnow_perf_detail;

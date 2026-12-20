@@ -11,10 +11,12 @@
  * SETUP
  *   1. Console Serial Monitor at boot prints:
  *        [PERF] ESP-NOW ping responder ready. Console MAC xx:xx:..., WiFi channel N
- *   2. Put that MAC in CONSOLE_MAC below. The channel is found by scanning for
- *      CONSOLE_WIFI_SSID (no password needed); CONSOLE_CHANNEL is the fallback.
+ *   2. Put that MAC in CONSOLE_MAC below (the MAC never changes).
  *   3. From the repo root: python3 tools/build_website.py  (copies the headers here)
  *   4. Upload, open the Serial Monitor at 115200.
+ * The Wi-Fi channel is FOUND, not configured: with no pong for 1.5 s the board
+ * tries the next channel 1..13 (like the hand unit), and remembers the one that
+ * answered (NVS). So the console can change networks with no change here.
  * SERIAL KEYS:  p = report,  x = reset statistics
  *
  * Every time here is taken on THIS board's clock (ping stamp and pong arrival).
@@ -29,24 +31,13 @@
 #include "espnow_perf.h"
 
 uint8_t CONSOLE_MAC[6] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00};   // <-- from the console's boot log
-const char *CONSOLE_WIFI_SSID = "ICST";                            // the network the console is on
-const uint8_t CONSOLE_CHANNEL = 1;                                 // used if the scan does not find it
+const uint32_t HUNT_AFTER_MS = 1500;       // no pong this long: try the next channel
 
-uint8_t findChannel() {
-  WiFi.mode(WIFI_STA);
-  WiFi.disconnect();
-  const int n = WiFi.scanNetworks();
-  for (int i = 0; i < n; i++) {
-    if (WiFi.SSID(i) == CONSOLE_WIFI_SSID) {
-      const uint8_t ch = WiFi.channel(i);
-      WiFi.scanDelete();
-      return ch;
-    }
-  }
-  WiFi.scanDelete();
-  Serial.printf("\"%s\" not found by the scan, using channel %u\n", CONSOLE_WIFI_SSID, CONSOLE_CHANNEL);
-  return CONSOLE_CHANNEL;
-}
+#include <Preferences.h>
+Preferences prefs;
+uint8_t channel = 1;
+uint32_t lastPongCount = 0, lastPongMs = 0;
+bool hunting = false;
 
 void setup() {
   Serial.setTxBufferSize(1024);
@@ -56,16 +47,40 @@ void setup() {
   bool zero = true;
   for (uint8_t b : CONSOLE_MAC) if (b) zero = false;
   if (zero) { Serial.println("Set CONSOLE_MAC first (printed by the console in DEBUG_MODE)."); while (true) delay(1000); }
-  const uint8_t ch = findChannel();
-  Serial.printf("This board %s · console %02X:%02X:%02X:%02X:%02X:%02X · channel %u · ping every %u ms (setting)\n",
+  prefs.begin("perftest", false);
+  channel = prefs.getUChar("ch", 1);
+  if (channel < 1 || channel > 13) channel = 1;
+  Serial.printf("This board %s · console %02X:%02X:%02X:%02X:%02X:%02X · start on channel %u · ping every %u ms (setting)\n",
                 WiFi.macAddress().c_str(), CONSOLE_MAC[0], CONSOLE_MAC[1], CONSOLE_MAC[2], CONSOLE_MAC[3],
-                CONSOLE_MAC[4], CONSOLE_MAC[5], ch, (unsigned)ESPNOW_PERF_INTERVAL_MS);
-  if (!espNowPerfPingerBegin(CONSOLE_MAC, ch)) { while (true) delay(1000); }
+                CONSOLE_MAC[4], CONSOLE_MAC[5], channel, (unsigned)ESPNOW_PERF_INTERVAL_MS);
+  if (!espNowPerfPingerBegin(CONSOLE_MAC, channel)) { while (true) delay(1000); }
+  lastPongMs = millis();
   Serial.println("Running. Keys: p = report, x = reset. Move the board to test range and obstacles.");
+}
+
+/* Channel hunt: the console's channel is its router's, which can change. */
+void huntLoop() {
+  const uint32_t pongs = espNowPerfPongs();
+  if (pongs != lastPongCount) {
+    lastPongCount = pongs; lastPongMs = millis();
+    if (hunting) {
+      hunting = false;
+      prefs.putUChar("ch", channel);
+      Serial.printf("[PERF] console found on channel %u (saved). Press x to reset the statistics.\n", channel);
+    }
+    return;
+  }
+  if (millis() - lastPongMs < HUNT_AFTER_MS) return;
+  if (!hunting) Serial.println("[PERF] console not answering: searching channels 1..13");
+  hunting = true;
+  channel = channel % 13 + 1;
+  espNowPerfSetChannel(channel);
+  lastPongMs = millis();
 }
 
 void loop() {
   espNowPerfPingerLoop();
+  huntLoop();
   while (Serial.available()) {
     const char k = (char)Serial.read();
     if (k == 'p') { perfReport(); espNowPerfReport(); }

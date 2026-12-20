@@ -13,7 +13,8 @@ It does two things:
      into ESP32/website_data.h (stored in flash, served by web_server.h).
   2. Copies the module headers (web_server.h, website_data.h, wifi_manager.h,
      ws_link.h, firebase_link.h, game_results.h, console_pins.h, secrets_local.h,
-     perf_metrics.h, espnow_perf.h) from ESP32/ into each sketch folder that needs them,
+     perf_metrics.h, espnow_perf.h and the Wi-Fi settings headers) from ESP32/
+     into each sketch folder that needs them,
      because Arduino IDE only compiles headers that are inside the sketch folder.
      The copies are git-ignored. Always edit the originals in ESP32/.
 
@@ -35,7 +36,8 @@ WEBSITE = ROOT / "Website"
 ESP32 = ROOT / "ESP32"
 OUTPUT = ESP32 / "website_data.h"
 DEFAULT_SKETCHES = ["ESP32/WebServerTest", "ESP32/WebSocketTest", "ESP32/FirebaseTest", "ESP32/GameResultTest", "ESP32/ConsoleTest", "ESP32/EscapeBoxConsole", "ESP32/EspNowPerfTest"]
-MODULE_FILES = ["web_server.h", "website_data.h", "wifi_manager.h", "ws_link.h", "firebase_link.h", "game_results.h", "console_pins.h", "secrets_local.h", "perf_metrics.h", "espnow_perf.h"]
+MODULE_FILES = ["web_server.h", "website_data.h", "wifi_manager.h", "ws_link.h", "firebase_link.h", "game_results.h", "console_pins.h", "secrets_local.h", "perf_metrics.h", "espnow_perf.h",
+                "admin_auth.h", "touch_xpt2046.h", "ui_theme.h", "tft_keyboard.h", "wifi_settings_ui.h", "wifi_settings_web.h"]
 
 MIME = {
     ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
