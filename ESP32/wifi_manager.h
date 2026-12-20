@@ -478,10 +478,10 @@ inline void wifiManagerLoop() {
         if (ch >= 1 && ch <= 13 && ch != x.parkChannel) { x.parkChannel = ch; x.prefs.putUChar("ch", ch); }
         Serial.printf("[WIFI] connected to \"%s\", IP %s, channel %u, %d dBm\n", x.saved.ssid,
                       WiFi.localIP().toString().c_str(), ch, WiFi.RSSI());
-      } else if (x.discFlag && x.discReason != WIFI_REASON_ASSOC_LEAVE && now - x.attemptStart > 300) {
+      } else if (x.discFlag && x.discReason != WIFI_REASON_ASSOC_LEAVE && (int32_t)(now - x.attemptStart) > 300) {
         x.discFlag = false;
         attemptFailed(reasonToError(x.discReason));
-      } else if (now - x.attemptStart > WIFI_CONNECT_TIMEOUT_MS) {
+      } else if ((int32_t)(now - x.attemptStart) > (int32_t)WIFI_CONNECT_TIMEOUT_MS) {
         attemptFailed(WifiError::TIMEOUT);
       }
       break;
