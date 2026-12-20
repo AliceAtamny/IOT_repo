@@ -37,6 +37,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include "firebase_link.h"
+#include "perf_metrics.h"     // DEBUG_MODE timings (no effect when DEBUG_MODE is 0)
 
 #ifndef RESULTS_QUEUE_SIZE
 #define RESULTS_QUEUE_SIZE 5          // protocol §8
@@ -58,6 +59,9 @@ struct GameRecord {
   uint8_t mazeSize = 5;
   uint8_t level = 1;
   uint64_t endedAt = 0;        // Unix ms from NTP (firebaseEpochMs()); 0 = unknown → null
+  // DEBUG_MODE only, never written to Firebase:
+  int64_t perfQueuedUs = 0;    // when the game ended and the record was queued (console clock, µs)
+  bool perfWriteTimed = false; // fb.game_end->write_confirmed already recorded for this record
 };
 
 /** Called once per record, after the write was confirmed AND the read-back matched. */
@@ -157,6 +161,7 @@ inline void onRead(bool ok, const String &payload) {
   if (!ok) { fail("read-back failed: " + payload); return; }
   String why;
   if (!matches(s.queue[0], payload, why)) { fail("read-back " + why); return; }
+  PERF_RECORD_SINCE(PERF_FB_END_TO_SAVED, s.queue[0].perfQueuedUs);   // includes any offline wait / 5 s retries
 
   char id[12];
   strlcpy(id, s.queue[0].sessionId, sizeof(id));
@@ -173,6 +178,10 @@ inline void onWritten(bool ok, const String &payload) {
   State &s = state();
   if (s.step != Step::WRITING || !s.count) return;
   if (!ok) { fail("write failed: " + payload); return; }
+  if (!s.queue[0].perfWriteTimed) {
+    s.queue[0].perfWriteTimed = true;
+    PERF_RECORD_SINCE(PERF_FB_END_TO_WRITE_OK, s.queue[0].perfQueuedUs);
+  }
   s.step = Step::VERIFYING;
   if (!firebaseGet(firebaseSessionPath(s.queue[0].sessionId), onRead)) fail("could not start the read-back");
 }
@@ -201,7 +210,11 @@ inline bool resultsEnqueue(const GameRecord &r) {
         // replace it and start that upload again.
         s.step = Step::IDLE;
       }
+      const int64_t queuedUs = s.queue[i].perfQueuedUs;   // keep the original end time
+      const bool writeTimed = s.queue[i].perfWriteTimed;  // and never time the same game twice
       s.queue[i] = r;
+      s.queue[i].perfQueuedUs = queuedUs;
+      s.queue[i].perfWriteTimed = writeTimed;
       s.retryNow = true;
       Serial.printf("[RESULTS] %s updated in the queue\n", r.sessionId);
       return true;
@@ -211,7 +224,10 @@ inline bool resultsEnqueue(const GameRecord &r) {
     Serial.printf("[RESULTS] ERROR: queue full (%u), %s not queued\n", (unsigned)RESULTS_QUEUE_SIZE, r.sessionId);
     return false;
   }
-  s.queue[s.count++] = r;
+  s.queue[s.count] = r;
+  s.queue[s.count].perfQueuedUs = PERF_NOW();
+  s.queue[s.count].perfWriteTimed = false;
+  s.count++;
   s.retryNow = true;
   Serial.printf("[RESULTS] %s queued for upload (%u in queue)\n", r.sessionId, s.count);
   return true;

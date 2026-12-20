@@ -7,6 +7,7 @@ ESP32/FirebaseTest/*.h
 ESP32/GameResultTest/*.h
 ESP32/ConsoleTest/*.h
 ESP32/EscapeBoxConsole/*.h
+ESP32/EspNowPerfTest/*.h
 # macOS
 .DS_Store
 

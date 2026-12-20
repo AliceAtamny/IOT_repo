@@ -25,6 +25,13 @@
  *   Adafruit's is the one console_pins.h was written for (IRQ/RESET -1, I2C
  *   polling) and is installable from the Library Manager by everyone.
  * ===================================================================== */
+/* ---------- DEVELOPER PERFORMANCE MEASUREMENTS (mentor feedback) ----------
+ * 1 = measure real response times and print them to the Serial Monitor only
+ *     (keys: p = report, x = reset). Nothing changes on the display, the
+ *     website or the WebSocket protocol. See Documentation/performance_measurement.md
+ * 0 = normal build: all measurement code compiles away.                      */
+#define DEBUG_MODE 0
+
 #define WS_LINK_LOG 1
 
 #include <SPI.h>
@@ -40,6 +47,8 @@
 #include "ws_link.h"
 #include "firebase_link.h"
 #include "game_results.h"
+#include "perf_metrics.h"
+#include "espnow_perf.h"
 
 /* PN532 pins. TODO (Nour): console_pins.h says SDA 14 / SCL 13 (and gives 25/26
  * to the amplifier), but the newer tft_nfc_integration_test.ino (Dec 16) reads
@@ -92,6 +101,27 @@ char lastUnknownCard[24] = "";
 bool screenDirty = true;                    // redraw the whole screen
 uint16_t shownTimeLeft = 0xFFFF;            // last time drawn (only the timer is redrawn every second)
 uint32_t shownKey = 0;                      // what the full screen shows; redraw only when it changes
+
+#if DEBUG_MODE
+/* Measurement helpers (DEBUG_MODE only). All times: this console's clock, µs. */
+uint32_t perfStateSends = 0;                // counts sendState(): tells whether an input produced a `state`
+int64_t perfCardUidUs = 0;                  // when the PN532 returned the UID being handled now
+bool perfFirebaseWasUp = false;             // fb.reconnect_outage counts only after a first connection
+volatile int64_t perfWifiBeginUs = 0;       // WiFi.begin() at boot
+volatile int64_t perfWifiDownUs = 0;        // WiFi lost
+volatile bool perfWifiUp = false;
+
+/* WiFi events arrive on the event task: only timestamps here, printing happens in loop(). */
+void perfOnWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t) {
+  if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+    if (perfWifiBeginUs) { perfRecordSince(PERF_WIFI_FIRST_CONNECT, perfWifiBeginUs); perfWifiBeginUs = 0; }
+    else if (perfWifiDownUs) { perfRecordSince(PERF_WIFI_RECONNECT, perfWifiDownUs); perfWifiDownUs = 0; }
+    perfWifiUp = true;
+  } else if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    if (perfWifiUp) { perfWifiDownUs = perfNowUs(); perfWifiUp = false; }
+  }
+}
+#endif
 
 /* ---------- maze ---------- */
 bool wallAt(uint8_t x, uint8_t y, Tilt dir) {
@@ -191,7 +221,12 @@ void drawScreen() {
 }
 
 /* ---------- helpers ---------- */
-void sendState() { wsSendState(game); }
+void sendState() {
+#if DEBUG_MODE
+  perfStateSends++;
+#endif
+  wsSendState(game);
+}
 
 /* Everything the full screen shows, except the timer and the moves. A full
  * redraw takes ~150 ms, so it happens only when one of these changes. */
@@ -255,6 +290,7 @@ void handleCommand(const WsCommand &c) {
   Serial.printf("[GAME] %s accepted -> %s\n", wsCmdName(c.cmd), gameStateName(game.state));
   wsSendAck(c);          // ack first, then state (§2)
   sendState();
+  PERF_RECORD_SINCE(PERF_WS_CMD_RX_TO_STATE, c.rxUs);   // `state` queued to AsyncWebSocket
 }
 
 /* ---------- game events ---------- */
@@ -326,6 +362,9 @@ void scanCard(const char *uid) {
       Serial.printf("[RFID] player %s identified (%s)\n", c.name, uid);
       wsSendEvent("PLAYER_IDENTIFIED");
       sendState();
+#if DEBUG_MODE
+      if (perfCardUidUs) PERF_RECORD_SINCE(PERF_NFC_UID_TO_IDENTIFIED, perfCardUidUs);   // real PN532 reads only
+#endif
       return;
     }
   }
@@ -343,14 +382,39 @@ void rfidLoop() {
   lastRfidPoll = millis();
   uint8_t uid[7];
   uint8_t len = 0;
+#if DEBUG_MODE
+  const int64_t t0 = perfNowUs();
+  const bool found = nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &len, RFID_TIMEOUT_MS) && len > 0 && len <= 7;
+  perfRecordSince(found ? PERF_NFC_READ_CARD : PERF_NFC_POLL_EMPTY, t0);
+  if (!found) return;
+  perfCardUidUs = perfNowUs();
+#else
   if (!nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &len, RFID_TIMEOUT_MS) || len == 0 || len > 7) return;
+#endif
   char text[16];
   for (uint8_t i = 0; i < len; i++) snprintf(text + 2 * i, 3, "%02X", uid[i]);
   scanCard(text);
+#if DEBUG_MODE
+  perfCardUidUs = 0;
+#endif
 }
 
 /* ---------- Serial keys (until the hand module is connected) ---------- */
 void handleKey(char k) {
+#if DEBUG_MODE
+  // Console response to a game input: key read here -> game updated and `state`
+  // queued. Recorded only when the input really produced a `state`.
+  if (k == 'w' || k == 'a' || k == 's' || k == 'd' || k == 'b') {
+    const int64_t t0 = perfNowUs();
+    const uint32_t sendsBefore = perfStateSends;
+    if (k == 'b') pressButton();
+    else tilt(k == 'w' ? Tilt::UP : k == 'a' ? Tilt::LEFT : k == 's' ? Tilt::DOWN : Tilt::RIGHT);
+    if (perfStateSends != sendsBefore) perfRecordSince(PERF_INPUT_SERIAL_TO_STATE, t0);
+    return;
+  }
+  if (k == 'p') { perfReport(); espNowPerfReport(); return; }
+  if (k == 'x') { perfReset(); espNowPerfReset(); return; }
+#endif
   switch (k) {
     case 'c': scanCard("04A1B2C3"); break;
     case 'v': scanCard("04D5E6F7"); break;
@@ -383,6 +447,9 @@ void onResultSaved(const char *id) {
 }
 
 void setup() {
+#if DEBUG_MODE
+  Serial.setTxBufferSize(2048);                        // printing measurements must not block loop()
+#endif
   Serial.begin(115200);
   delay(300);
   Serial.println();
@@ -420,20 +487,35 @@ void setup() {
   game.firebaseConnected = false;
   resetLiveFields();
 
+#if DEBUG_MODE
+  WiFi.onEvent(perfOnWiFiEvent);
+  perfWifiBeginUs = perfNowUs();
+#endif
   connectToWiFi();
   startWebServer();
   startWebSocket();
   startFirebase();
   resultsOnSaved(onResultSaved);
+#if DEBUG_MODE
+  espNowPerfBeginResponder();                          // answers EspNowPerfTest pings (developer only)
+  Serial.println("[PERF] DEBUG_MODE on: measurements print here. Keys: p = report, x = reset");
+#endif
   Serial.println("Serial keys: w a s d = tilt, b = button, h = hand link, c/v = test cards, i = status");
 }
 
 void loop() {
+#if DEBUG_MODE
+  const int64_t loopStartUs = perfNowUs();
+#endif
   webServerLoop();
   firebaseLoop();
   resultsLoop();
   if (firebaseConnected() != game.firebaseConnected) {   // protocol §6 (b)
     game.firebaseConnected = firebaseConnected();
+#if DEBUG_MODE
+    if (!game.firebaseConnected && perfFirebaseWasUp) PERF_START(PERF_FB_RECONNECT);
+    if (game.firebaseConnected) { perfFirebaseWasUp = true; PERF_STOP(PERF_FB_RECONNECT); }
+#endif
     sendState();
   }
 
@@ -454,4 +536,8 @@ void loop() {
   else if (game.state != GameState::IDLE && game.state != GameState::ENDED && game.timeLeft != shownTimeLeft) drawTimer();
 
   webSocketLoop(game);
+#if DEBUG_MODE
+  perfRecordSince(PERF_LOOP_ITERATION, loopStartUs);
+  perfLoop();                                          // prints new samples, outside every measured interval
+#endif
 }

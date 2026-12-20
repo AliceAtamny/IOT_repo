@@ -8,6 +8,7 @@
  *   2. Maze ............... reads the ASCII maze, legal moves, shortest path
  *   3. SimulatedConsole ... a fake ESP32 console that speaks protocol v1.1  [SIMULATION ONLY]
  *   4. ConsoleLink ........ transport: the ONLY code that knows how messages travel
+ *   4b. Perf .............. developer-only timings, browser console only   [DEBUG_MODE]
  *   5. Dashboard .......... the UI: renders `state` / `event` / `ack`, sends `command`
  *   6. SimPanel ........... buttons that stand in for the hardware          [SIMULATION ONLY]
  *   7. Decor .............. star field
@@ -51,6 +52,11 @@ const CONSOLE_HOST = PARAMS.get('console') ||
 
 const CONFIG = {
   SIMULATION: PARAMS.has('sim') || !CONSOLE_HOST,
+  /* Developer-only performance measurements (mentor feedback). Printed to the
+   * browser's Developer Console only (F12 → Console); nothing on the page changes.
+   * Turn on with http://<console-ip>/?debug  — or set this to true. Never on in
+   * the simulation: its delays are made up, so they are not measurements. */
+  DEBUG_MODE: PARAMS.has('debug'),
   WS_PATH: '/ws',            // protocol §1: ws://<console-ip>/ws
   RECONNECT_MS: 3000,        // protocol §6: retry every 3 s
   OPEN_TIMEOUT_MS: 5000,     // give up on a connection attempt that hangs
@@ -394,15 +400,16 @@ function createConsoleLink(handlers, sim) {
 
   function connect() {
     const my = ++attempt;
-    const opened = () => { if (my !== attempt) return; open = true; lastRx = Date.now(); handlers.onOpen(); };
+    const opened = () => { if (my !== attempt) return; open = true; lastRx = Date.now(); Perf.wsOpen(); handlers.onOpen(); };
     const closed = () => {
       if (my !== attempt) return;
+      if (open) Perf.wsLost();
       attempt += 1; open = false;
       if (conn) { const c = conn; conn = null; c.close(); }
       handlers.onClose();
       setTimeout(connect, CONFIG.RECONNECT_MS);        // protocol §6: retry every 3 s
     };
-    const text = (t) => { if (my === attempt && open) { lastRx = Date.now(); receive(t); } };
+    const text = (t, rxAt) => { if (my === attempt && open) { lastRx = Date.now(); receive(t, rxAt); } };
     conn = CONFIG.SIMULATION
       ? sim.connect({ onOpen: opened, onText: text, onClose: closed })
       : openWebSocket(opened, text, closed);
@@ -412,6 +419,7 @@ function createConsoleLink(handlers, sim) {
   function openWebSocket(opened, text, closed) {
     let ws;
     try {
+      Perf.wsAttempt();
       ws = new WebSocket(wsUrl);
     } catch (e) {                                        // e.g. malformed ?console= address
       console.warn('ConsoleLink: cannot open', wsUrl, e);
@@ -420,7 +428,7 @@ function createConsoleLink(handlers, sim) {
     }
     const openTimer = setTimeout(() => { if (ws.readyState !== WebSocket.OPEN) closed(); }, CONFIG.OPEN_TIMEOUT_MS);
     ws.onopen = () => { clearTimeout(openTimer); opened(); };
-    ws.onmessage = (e) => { if (typeof e.data === 'string') text(e.data); };
+    ws.onmessage = (e) => { const rxAt = Perf.on ? performance.now() : 0; if (typeof e.data === 'string') text(e.data, rxAt); };
     ws.onerror = () => { /* always followed by onclose */ };
     ws.onclose = () => { clearTimeout(openTimer); closed(); };
     return {
@@ -438,6 +446,7 @@ function createConsoleLink(handlers, sim) {
     setInterval(() => {
       if (open && Date.now() - lastRx > CONFIG.STALE_MS) {
         console.warn('ConsoleLink: no message for', CONFIG.STALE_MS, 'ms, reconnecting');
+        Perf.wsLost();
         if (conn) { const c = conn; conn = null; c.close(); }
         attempt += 1; open = false;
         handlers.onClose();
@@ -447,10 +456,13 @@ function createConsoleLink(handlers, sim) {
     console.info('ConsoleLink: real console at', wsUrl);
   }
 
-  function receive(text) {
+  function receive(text, rxAt) {
     let msg;
     try { msg = JSON.parse(text); } catch (e) { console.warn('Ignored non-JSON message:', text); return; }
-    if (msg && typeof msg.type === 'string') handlers.onMessage(msg);
+    if (!msg || typeof msg.type !== 'string') return;
+    if (Perf.on) Perf.received(msg, rxAt);
+    handlers.onMessage(msg);
+    if (Perf.on) Perf.handled(msg, rxAt);
   }
 
   connect();
@@ -459,6 +471,106 @@ function createConsoleLink(handlers, sim) {
     isOpen: () => open
   };
 }
+
+/* ---------- 4b. Perf [DEBUG_MODE, developers only] ----------
+ * Every interval starts and stops on the browser's own monotonic clock
+ * (performance.now()), so the console's clock is never compared with it.
+ * Measured here:
+ *   ws.cmd->ack            command handed to WebSocket.send -> its `ack` arrives (round trip)
+ *   ws.cmd->state_rendered command sent -> the `state` that follows its ok ack is rendered
+ *   ws.cmd->next_frame     ... -> the next animation frame (the update is painted right after)
+ *   ui.state_rx->rendered  a `state` arrives -> render() finished (DOM updated)
+ *   ui.state_rx->next_frame a `state` arrives -> next animation frame (skipped while the tab is hidden)
+ *   ws.handshake           new WebSocket() -> open
+ *   ws.reconnect_outage    link seen as lost -> open again. After a socket close this
+ *                          INCLUDES the configured RECONNECT_MS wait (3000 ms); after the
+ *                          STALE_MS watchdog it reconnects at once, but the 6 s of silence
+ *                          before the watchdog fired are NOT included. Not a network time.
+ * Not measured: one-way console->browser time (needs synchronized clocks).
+ * Console: escapePerf.report(), escapePerf.reset(), escapePerf.csv() */
+const Perf = (() => {
+  const on = CONFIG.DEBUG_MODE && !CONFIG.SIMULATION;
+  const noop = () => {};
+  if (CONFIG.DEBUG_MODE && CONFIG.SIMULATION) {
+    console.info('[PERF] simulation mode: no measurements (the simulator\'s delays are made up). Open the page from the console with ?debug.');
+  }
+  if (!on) return { on: false, commandSent: noop, received: noop, handled: noop, wsAttempt: noop, wsOpen: noop, wsLost: noop };
+
+  const WINDOW = 500;                 // samples kept per metric for the P95
+  const metrics = new Map();
+  const pending = new Map();          // command id -> { cmd, sentAt }
+  let awaitingState = null;           // { sentAt } of the last ok-acked command
+  let attemptAt = 0, lostAt = 0;
+
+  function record(name, ms) {
+    if (!(ms >= 0)) return;
+    let m = metrics.get(name);
+    if (!m) metrics.set(name, m = { n: 0, sum: 0, min: Infinity, max: 0, ring: [] });
+    m.n += 1; m.sum += ms; m.min = Math.min(m.min, ms); m.max = Math.max(m.max, ms);
+    m.ring.push(ms); if (m.ring.length > WINDOW) m.ring.shift();
+    console.log(`[PERF] ${name} = ${ms.toFixed(2)} ms`);
+  }
+  function rows() {
+    return [...metrics].map(([metric, m]) => {
+      const sorted = [...m.ring].sort((a, b) => a - b);
+      const p95 = sorted[Math.max(0, Math.ceil(0.95 * sorted.length) - 1)];
+      return { metric, n: m.n, avg_ms: +(m.sum / m.n).toFixed(2), min_ms: +m.min.toFixed(2), max_ms: +m.max.toFixed(2),
+        p95_ms: +p95.toFixed(2), p95_of: sorted.length + (sorted.length < 20 ? ' (few)' : '') };
+    });
+  }
+  window.escapePerf = {
+    report() {
+      console.log(`[PERF] report · ${new Date().toLocaleTimeString()} · avg/min/max over all samples, p95 over the last ≤${WINDOW}`);
+      console.table(rows());
+      console.log('[PERF] ws.reconnect_outage: after a close it includes the ' + CONFIG.RECONNECT_MS + ' ms retry wait; after the ' + CONFIG.STALE_MS + ' ms watchdog it excludes the silent time. One-way latency is not measured.');
+    },
+    reset() { metrics.clear(); console.log('[PERF] reset'); },
+    csv() {
+      const text = ['metric,n,avg_ms,min_ms,max_ms,p95_ms'].concat(rows().map((r) =>
+        [r.metric, r.n, r.avg_ms, r.min_ms, r.max_ms, r.p95_ms].join(','))).join('\n');
+      console.log(text);
+      return text;
+    }
+  };
+  console.info('[PERF] DEBUG_MODE on. Measurements print here. Use escapePerf.report() / .csv() / .reset()');
+
+  const afterFrame = (fn) => requestAnimationFrame(() => fn(performance.now()));
+  return {
+    on: true,
+    commandSent(id, cmd) { pending.set(id, { cmd, sentAt: performance.now() }); },
+    /** A message arrived (rxAt taken in onmessage, before JSON.parse). */
+    received(msg, rxAt) {
+      if (msg.type !== 'ack') return;
+      const p = pending.get(msg.id);
+      if (!p) return;
+      pending.delete(msg.id);
+      record('ws.cmd->ack', rxAt - p.sentAt);
+      if (msg.ok) awaitingState = { sentAt: p.sentAt };
+    },
+    /** The dashboard finished handling the message (render() is synchronous). */
+    handled(msg, rxAt) {
+      if (msg.type !== 'state') return;
+      const done = performance.now();
+      record('ui.state_rx->rendered', done - rxAt);
+      const cmd = awaitingState;
+      awaitingState = null;
+      if (cmd) record('ws.cmd->state_rendered', done - cmd.sentAt);
+      if (document.hidden) return;              // hidden tabs pause animation frames: not a real delay
+      afterFrame((t) => {
+        record('ui.state_rx->next_frame', t - rxAt);
+        if (cmd) record('ws.cmd->next_frame', t - cmd.sentAt);
+      });
+    },
+    wsAttempt() { attemptAt = performance.now(); },
+    wsOpen() {
+      const now = performance.now();
+      if (attemptAt) record('ws.handshake', now - attemptAt);
+      if (lostAt) record('ws.reconnect_outage', now - lostAt);
+      attemptAt = 0; lostAt = 0;
+    },
+    wsLost() { if (!lostAt) lostAt = performance.now(); pending.clear(); awaitingState = null; }
+  };
+})();
 
 /* ---------- 5. Dashboard (UI) ---------- */
 function createDashboard(maze) {
@@ -610,7 +722,9 @@ function createDashboard(maze) {
   function onAck(a) { if (!a.ok) toast(ACK_TEXT[a.reason] || 'The console refused the command.', 'warn'); }
 
   function sendCommand(cmd) {
-    if (!link || !link.send({ type: 'command', cmd, id: nextId++ })) toast('Not connected to the console.', 'warn');
+    const id = nextId++;
+    Perf.commandSent(id, cmd);
+    if (!link || !link.send({ type: 'command', cmd, id })) toast('Not connected to the console.', 'warn');
   }
 
   /* --- Small helpers --- */

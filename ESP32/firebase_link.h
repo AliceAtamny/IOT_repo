@@ -41,6 +41,7 @@
 #include <sys/time.h>
 #include <HTTPClient.h>
 #include "secrets_local.h"
+#include "perf_metrics.h"     // DEBUG_MODE timings (no effect when DEBUG_MODE is 0)
 
 #if !defined(FIREBASE_API_KEY) || !defined(FIREBASE_USER_EMAIL) || !defined(FIREBASE_USER_PASSWORD) || !defined(FIREBASE_DATABASE_URL)
 #error "Add FIREBASE_API_KEY, FIREBASE_USER_EMAIL, FIREBASE_USER_PASSWORD and FIREBASE_DATABASE_URL to secrets_local.h (see secrets_local.example.h)."
@@ -80,6 +81,7 @@ struct State {
   // the one request in flight
   bool busy = false;
   uint32_t requestSince = 0;
+  int64_t requestStartUs = 0;     // DEBUG_MODE: request start (µs) for fb.request_ok / _failed
   uint32_t requestCount = 0;      // makes each request's uid unique: "fb_req_1", "fb_req_2", ...
   String uid;                     // uid of the request in flight
   FirebaseDone done = nullptr;
@@ -151,6 +153,7 @@ inline void finishRequest(bool ok, const String &payload) {
   s.done = nullptr;
   s.lastRequestOk = ok;
   if (!ok) s.lastError = payload;
+  PERF_RECORD_SINCE(ok ? PERF_FB_REQUEST_OK : PERF_FB_REQUEST_FAILED, s.requestStartUs);
   if (cb) cb(ok, payload);
 }
 
@@ -198,6 +201,7 @@ inline bool beginRequest(FirebaseDone cb) {
   s.busy = true;
   s.done = cb;
   s.requestSince = millis();
+  s.requestStartUs = PERF_NOW();
   s.uid = String("fb_req_") + String(++s.requestCount);
   return true;
 }
@@ -230,12 +234,15 @@ inline void firebaseLoop() {
       if (WiFi.status() == WL_CONNECTED) {
         configTime(0, 0, "time.google.com", "pool.ntp.org");   // UTC, as in the unit test
         s.httpTimeTried = false;
+        if (!clockValid()) PERF_START_IF_IDLE(PERF_FB_CLOCK_SYNC);   // kept across 30 s retries
         setPhase(Phase::WAIT_CLOCK);
       }
       break;
     case Phase::WAIT_CLOCK:
       if (clockValid()) {
         Serial.println("[FIREBASE] clock synchronized, signing in...");
+        PERF_STOP(PERF_FB_CLOCK_SYNC);
+        PERF_START_IF_IDLE(PERF_FB_SIGN_IN);
         if (!s.appInitialized) {
           initializeApp(client(), app(), getAuth(userAuth()), onAuth, "auth");
           app().getApp<RealtimeDatabase>(db());
@@ -264,6 +271,7 @@ inline void firebaseLoop() {
   app().loop();                                   // sign-in, token refresh and async requests
 
   if (s.phase == Phase::SIGNING_IN && app().ready()) {
+    PERF_STOP(PERF_FB_SIGN_IN);                   // first sign-in, or a token refresh after READY was lost
     setPhase(Phase::READY);
     s.lastRequestOk = true;
     Serial.printf("[FIREBASE] signed in (uid %s). Results go to %s/<sessionId>\n",
@@ -273,6 +281,7 @@ inline void firebaseLoop() {
     s.authTimeoutReported = true;
     Serial.println("[FIREBASE] SIGN-IN NOT READY: check the API key, the user's email/password and the Email/Password provider.");
   } else if (s.phase == Phase::READY && !app().ready()) {
+    PERF_START_IF_IDLE(PERF_FB_SIGN_IN);
     setPhase(Phase::SIGNING_IN);                  // token being refreshed, or lost
   }
 

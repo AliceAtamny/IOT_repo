@@ -49,6 +49,7 @@
 #include <ArduinoJson.h>
 #include <ESPAsyncWebServer.h>
 #include "web_server.h"
+#include "perf_metrics.h"     // DEBUG_MODE timings (no effect when DEBUG_MODE is 0)
 
 #if !defined(ARDUINOJSON_VERSION_MAJOR) || ARDUINOJSON_VERSION_MAJOR < 7
 #error "ws_link.h needs ArduinoJson 7.x (Library Manager: ArduinoJson by Benoit Blanchon)."
@@ -122,6 +123,7 @@ struct WsCommand {
   uint32_t clientId;   // which browser sent it (the ack goes back to it)
   int32_t id;          // the website's counter, echoed in the ack
   WsCmd cmd;
+  int64_t rxUs = 0;    // DEBUG_MODE only: when the frame arrived (console clock, µs); never sent
 };
 
 inline const char *wsCmdName(WsCmd c) {
@@ -149,6 +151,7 @@ struct Inbox {              // copied by value through the FreeRTOS queue
   int32_t id;
   WsCmd cmd;
   char cmdText[16];         // for UNKNOWN_COMMAND: the text that was sent
+  int64_t rxUs;             // DEBUG_MODE: arrival time on the AsyncTCP task (0 when off)
 };
 
 struct State {
@@ -177,6 +180,7 @@ inline bool parseCmd(const char *s, WsCmd &out) {
 /* Runs on the AsyncTCP task: parse only, never touch the game. */
 inline void onText(uint32_t clientId, const uint8_t *data, size_t len) {
   Inbox m{};
+  m.rxUs = PERF_NOW();                             // first thing: frame arrival
   m.clientId = clientId;
   m.id = -1;
   JsonDocument doc;
@@ -322,6 +326,7 @@ inline void wsSendState(const ConsoleState &s) {
 inline void wsSendAck(const WsCommand &c, const char *reason = nullptr) {
   if (!ws_link_detail::state().started) return;
   ws_link_detail::sendAckRaw(c.clientId, c.id, wsCmdName(c.cmd), reason);
+  PERF_RECORD_SINCE(PERF_WS_CMD_RX_TO_ACK, c.rxUs);   // ack handed to AsyncWebSocket (queued, not yet on air)
 }
 
 /** One-time event (§5.2 table), e.g. wsSendEvent("WALL_HIT").
@@ -366,6 +371,7 @@ inline bool wsNextCommand(WsCommand &out, const ConsoleState &current) {
         out.clientId = m.clientId;
         out.id = m.id;
         out.cmd = m.cmd;
+        out.rxUs = m.rxUs;
         return true;
     }
   }
