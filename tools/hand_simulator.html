@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand unit simulator</title>
+<style>
+  body { margin: 0; padding: 20px; background: #f3f5f7; color: #16202b; font: 16px/1.45 "Segoe UI", sans-serif; }
+  main { max-width: 980px; margin: auto; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 10px; }
+  p { margin: 0 0 16px; max-width: 70ch; }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
+  section { background: #fff; border: 1px solid #d5dbe1; border-radius: 6px; padding: 16px; }
+  #pad { width: 260px; height: 260px; display: block; margin: auto; touch-action: none; cursor: grab; }
+  #maze { width: 260px; height: 260px; display: block; margin: auto; }
+  .read { font-variant-numeric: tabular-nums; text-align: center; margin-top: 10px; }
+  button { font: inherit; padding: 9px 14px; border: 1px solid #16202b; border-radius: 5px; background: #fff; color: inherit; cursor: pointer; }
+  button:hover { background: #e9eef3; }
+  button:focus-visible, input:focus-visible { outline: 3px solid #0b6bcb; outline-offset: 2px; }
+  #btn { background: #0b5cad; border-color: #0b5cad; color: #fff; width: 100%; margin-top: 12px; touch-action: none; user-select: none; }
+  #btn.down { background: #083d73; }
+  label { display: grid; grid-template-columns: 1fr 72px; gap: 8px; align-items: center; margin-bottom: 8px; }
+  label.check { grid-template-columns: auto 1fr; }
+  input[type=number] { font: inherit; padding: 4px 6px; width: 100%; box-sizing: border-box; }
+  #warn { color: #a12b12; min-height: 1.4em; }
+  #log { height: 190px; overflow: auto; margin: 0; font: 13px/1.5 Consolas, monospace; white-space: pre-wrap; }
+  .wide { margin-top: 16px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hand unit simulator</h1>
+  <p>Drag inside the circle to tilt the hand, or hold an arrow key. Let go to return to the centre. Each tilt makes one step. This page copies the tilt and button rules of the firmware; it does not talk to a real board.</p>
+  <div class="cols">
+    <section>
+      <h2>Hand</h2>
+      <canvas id="pad" width="520" height="520" aria-label="Tilt pad"></canvas>
+      <div class="read" id="read"></div>
+      <button id="btn" type="button">Hand button (space key)</button>
+    </section>
+    <section>
+      <h2>Console grid</h2>
+      <canvas id="maze" width="520" height="520" aria-label="5 by 5 grid"></canvas>
+      <div class="read" id="count"></div>
+    </section>
+    <section>
+      <h2>Settings</h2>
+      <label>enter (degrees) <input type="number" id="enterDeg" min="5" max="60" value="20"></label>
+      <label>exit (degrees) <input type="number" id="exitDeg" min="2" max="50" value="10"></label>
+      <label>hold (ms) <input type="number" id="holdMs" min="0" max="1000" value="80"></label>
+      <label>centre (ms) <input type="number" id="centreMs" min="0" max="2000" value="150"></label>
+      <label>dom (degrees) <input type="number" id="dominanceDeg" min="0" max="30" value="6"></label>
+      <label class="check"><input type="checkbox" id="shake"> Shaky hand</label>
+      <div id="warn" role="status"></div>
+      <button id="reset" type="button">Start over</button>
+    </section>
+  </div>
+  <section class="wide">
+    <h2>Log, as on the hand unit</h2>
+    <pre id="log"></pre>
+  </section>
+</main>
+<script>
+// Port of TiltStepDetector.cpp. Keep the two in step if the firmware changes.
+class TiltStepDetector {
+  constructor() { this.p = { enterDeg: 20, exitDeg: 10, holdMs: 80, centreMs: 150, dominanceDeg: 6 }; this.reset(0); }
+  reset(now) { this.state = 'WAIT_CENTRE'; this.cand = ''; this.since = now; this.inCentre = false; }
+  classify(p, r) {
+    const ap = Math.abs(p), ar = Math.abs(r), major = Math.max(ap, ar), minor = Math.min(ap, ar);
+    if (major < this.p.enterDeg || major - minor < this.p.dominanceDeg) return '';
+    return ap >= ar ? (p > 0 ? 'UP' : 'DOWN') : (r > 0 ? 'RIGHT' : 'LEFT');
+  }
+  leaning(p, r, d) {
+    const e = this.p.exitDeg;
+    return d === 'UP' ? p > e : d === 'DOWN' ? p < -e : d === 'RIGHT' ? r > e : d === 'LEFT' ? r < -e : false;
+  }
+  update(p, r, now) {
+    const c = Math.abs(p) < this.p.exitDeg && Math.abs(r) < this.p.exitDeg;
+    if (c && !this.inCentre) this.since = now;
+    this.inCentre = c;
+    const d = this.classify(p, r);
+    if (this.state === 'WAIT_CENTRE' || this.state === 'LATCHED') {
+      if (c && now - this.since >= this.p.centreMs) this.state = 'ARMED';
+    } else if (this.state === 'ARMED') {
+      if (d) {
+        this.cand = d; this.since = now; this.state = 'CANDIDATE';
+        if (this.p.holdMs === 0) { this.state = 'LATCHED'; return d; }
+      }
+    } else {
+      if (d && d !== this.cand) { this.cand = d; this.since = now; }
+      else if (!d && !this.leaning(p, r, this.cand)) this.state = 'ARMED';
+      else if (d === this.cand && now - this.since >= this.p.holdMs) { this.state = 'LATCHED'; return d; }
+    }
+    return '';
+  }
+}
+// Port of ButtonGesture.cpp (30 ms debounce, 1 s confirm limit, 3 s recalibrate).
+class ButtonGesture {
+  constructor() { this.raw = this.stable = this.fired = false; this.rawAt = this.at = 0; }
+  update(down, now) {
+    if (down !== this.raw) { this.raw = down; this.rawAt = now; }
+    if (this.raw !== this.stable && now - this.rawAt >= 30) {
+      this.stable = this.raw;
+      if (this.stable) { this.at = now; this.fired = false; }
+      else if (!this.fired && now - this.at <= 1000) return 'confirm';
+    }
+    if (this.stable && !this.fired && now - this.at >= 3000) { this.fired = true; return 'recal'; }
+    return '';
+  }
+}
+
+const $ = id => document.getElementById(id);
+const MAX = 45, GRID = 5, TICK = 10;
+const det = new TiltStepDetector();
+let gesture = new ButtonGesture();
+let t = 0, target = { p: 0, r: 0 }, hand = { p: 0, r: 0 }, rest = { p: 0, r: 0 }, view = { p: 0, r: 0 };
+let dragging = false, down = false, cal = null, dot = { x: 0, y: 0 }, steps = 0, presses = 0;
+const keys = new Set();
+
+function log(s) {
+  const el = $('log');
+  el.textContent = (el.textContent + s + '\n').split('\n').slice(-200).join('\n');
+  el.scrollTop = el.scrollHeight;
+}
+const fmt = v => (v < 0 ? '-' : '+') + Math.abs(v).toFixed(1);
+
+function step(d) {
+  steps++;
+  log(`[step] ${d.padEnd(5)} pitch=${fmt(view.p)} roll=${fmt(view.r)}`);
+  const nx = dot.x + (d === 'RIGHT') - (d === 'LEFT'), ny = dot.y + (d === 'DOWN') - (d === 'UP');
+  if (nx < 0 || ny < 0 || nx >= GRID || ny >= GRID) log('        bump: edge of the grid, no move');
+  else dot = { x: nx, y: ny };
+}
+
+function tick() {
+  t += TICK;
+  if (!dragging) {
+    target.p = 30 * (keys.has('ArrowUp') - keys.has('ArrowDown'));
+    target.r = 30 * (keys.has('ArrowRight') - keys.has('ArrowLeft'));
+  }
+  hand.p += (target.p - hand.p) * 0.2;
+  hand.r += (target.r - hand.r) * 0.2;
+  const n = () => $('shake').checked ? (Math.random() + Math.random() + Math.random() - 1.5) * 5 : 0;
+  const p = hand.p + n(), r = hand.r + n();
+  view = { p: p - rest.p, r: r - rest.r };
+
+  if (cal) {
+    cal.n++; cal.p += p; cal.r += r;
+    cal.lo = Math.min(cal.lo, p, r - cal.r0 + cal.p0); cal.hi = Math.max(cal.hi, p, r - cal.r0 + cal.p0);
+    if (t - cal.at >= 1500) {
+      const spread = cal.hi - cal.lo;
+      if (spread > 3 && !$('shake').checked) {
+        log(`[cal] the hand moved ${spread.toFixed(1)} deg: hold still, trying again`); startCal(p, r);
+      } else {
+        rest = { p: cal.p / cal.n, r: cal.r / cal.n }; cal = null; det.reset(t);
+        log(`[cal] done: rest p=${rest.p.toFixed(1)} r=${rest.r.toFixed(1)}`);
+      }
+    }
+  } else {
+    const d = det.update(view.p, view.r, t);
+    if (d) step(d);
+  }
+  const g = gesture.update(down || keys.has(' '), t);
+  if (g === 'confirm') { presses++; log('[press] confirm'); }
+  if (g === 'recal') { log('[button] held 3 s: re-measuring the rest position'); startCal(p, r); }
+}
+function startCal(p, r) {
+  log('[cal] HOLD STILL in the rest position for 1.5 s...');
+  cal = { at: t, n: 0, p: 0, r: 0, p0: p, r0: r, lo: p, hi: p };
+}
+
+function draw() {
+  const c = $('pad').getContext('2d'), mid = 260, k = 240 / MAX;
+  c.clearRect(0, 0, 520, 520);
+  const sq = (deg, fill, stroke) => {
+    c.beginPath(); c.rect(mid + (rest.r - deg) * k, mid - (rest.p + deg) * k, 2 * deg * k, 2 * deg * k);
+    if (fill) { c.fillStyle = fill; c.fill(); } c.strokeStyle = stroke; c.lineWidth = 3; c.stroke();
+  };
+  c.save();
+  c.beginPath(); c.arc(mid, mid, 250, 0, 7); c.fillStyle = '#e9eef3'; c.fill(); c.clip();
+  sq(det.p.enterDeg, '#f7f9fb', '#0b5cad'); sq(det.p.exitDeg, '#d9ebdc', '#2f7a41');
+  c.restore();
+  c.fillStyle = '#16202b'; c.font = '24px Segoe UI'; c.textAlign = 'center';
+  c.fillText('forward', mid, 40); c.fillText('back', mid, 496); c.fillText('left', 46, 268); c.fillText('right', 472, 268);
+  c.beginPath(); c.arc(mid + (view.r + rest.r) * k, mid - (view.p + rest.p) * k, 18, 0, 7);
+  c.fillStyle = det.state === 'LATCHED' ? '#a12b12' : '#16202b'; c.fill();
+
+  const m = $('maze').getContext('2d'); m.clearRect(0, 0, 520, 520);
+  for (let y = 0; y < GRID; y++) for (let x = 0; x < GRID; x++) {
+    m.fillStyle = '#e9eef3'; m.fillRect(10 + x * 100, 10 + y * 100, 94, 94);
+  }
+  m.beginPath(); m.arc(57 + dot.x * 100, 57 + dot.y * 100, 30, 0, 7); m.fillStyle = '#0b5cad'; m.fill();
+  const words = { WAIT_CENTRE: 'waiting for the centre', ARMED: 'ready', CANDIDATE: 'tilt started', LATCHED: 'step sent, go back to the centre' };
+  $('read').textContent = `pitch ${fmt(view.p)}  roll ${fmt(view.r)}: ${cal ? 'measuring, hold still' : words[det.state]}`;
+  $('count').textContent = `${steps} steps, ${presses} confirms`;
+  $('btn').classList.toggle('down', down || keys.has(' '));
+}
+
+let last = performance.now();
+function frame(now) {
+  let due = Math.min(now - last, 200);
+  while (due >= TICK) { tick(); due -= TICK; }
+  last = now - due;
+  draw(); requestAnimationFrame(frame);
+}
+
+const pad = $('pad');
+function aim(e) {
+  const b = pad.getBoundingClientRect();
+  let r = ((e.clientX - b.left) / b.width - 0.5) * 520 / 240 * MAX, p = -((e.clientY - b.top) / b.height - 0.5) * 520 / 240 * MAX;
+  const len = Math.hypot(p, r); if (len > MAX) { p *= MAX / len; r *= MAX / len; }
+  target = { p, r };
+}
+pad.addEventListener('pointerdown', e => { dragging = true; pad.setPointerCapture(e.pointerId); aim(e); });
+pad.addEventListener('pointermove', e => { if (dragging) aim(e); });
+for (const n of ['pointerup', 'pointercancel']) pad.addEventListener(n, () => { dragging = false; });
+$('btn').addEventListener('pointerdown', e => { down = true; $('btn').setPointerCapture(e.pointerId); });
+for (const n of ['pointerup', 'pointercancel']) $('btn').addEventListener(n, () => { setTimeout(() => { down = false; }, 80); });  // a fast tap still passes the debounce
+const used = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '];
+addEventListener('keydown', e => {
+  if (!used.includes(e.key) || e.target.tagName === 'INPUT' || (e.target.id === 'reset' && e.key === ' ')) return;
+  e.preventDefault(); keys.add(e.key);
+});
+addEventListener('keyup', e => { if (keys.delete(e.key)) e.preventDefault(); });
+addEventListener('blur', () => { keys.clear(); down = dragging = false; });
+for (const k of Object.keys(det.p)) $(k).addEventListener('input', () => {
+  const el = $(k), v = el.valueAsNumber;
+  if (el.checkValidity() && !isNaN(v)) det.p[k] = v;
+  $('warn').textContent = !el.checkValidity() || isNaN(v) ? `${k === 'dominanceDeg' ? 'dom' : k.replace(/Deg|Ms/, '')} must be between ${el.min} and ${el.max}`
+    : det.p.exitDeg >= det.p.enterDeg ? 'exit must be smaller than enter, or steps can repeat' : '';
+});
+$('reset').addEventListener('click', () => {
+  dot = { x: 0, y: 0 }; steps = presses = 0; rest = { p: 0, r: 0 }; cal = null; det.reset(t); gesture = new ButtonGesture();
+  $('log').textContent = '';
+});
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
