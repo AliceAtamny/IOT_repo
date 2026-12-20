@@ -466,3 +466,46 @@ main:focus { outline: none; }
   .brand h1, .end-title { color: CanvasText !important; background: none !important; }
   .btn:disabled { opacity: 1; }
 }
+
+/* ---------- Account & settings ---------- */
+.settings { width: min(900px, 100%); margin: 0 auto; padding: 28px clamp(14px, 3vw, 30px) 64px; display: grid; gap: 16px; }
+.settings > *, .settings .field, .settings input, .settings select { min-width: 0; }
+.settings h2 { margin: 0 0 14px; font-size: 20px; color: var(--cyan); }
+.settings #lock { max-width: 480px; margin: 4vh auto 0; width: 100%; }
+.settings .back { color: var(--cyan); text-decoration: none; font-weight: 600; }
+.settings .field { display: grid; gap: 6px; color: var(--muted); font-size: 14px; }
+.settings select, .settings input:not([type=checkbox]) {
+  font: 16px var(--font); padding: 12px; border-radius: 12px; color: var(--text);
+  background: var(--panel-solid); border: 1px solid var(--line-strong); width: 100%;
+}
+.settings input[type=checkbox] { accent-color: var(--cyan); width: 18px; height: 18px; vertical-align: middle; }
+.settings .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.settings .btn { min-height: 44px; padding: 8px 16px; font-size: 16px; }
+.settings .kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; }
+.settings .kv dt { color: var(--muted); }
+.settings .kv dd { font-family: var(--mono); overflow-wrap: anywhere; }
+.settings .nets { display: grid; gap: 8px; }
+.settings .nets button {
+  width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 12px; text-align: left;
+  min-height: 52px; padding: 0 16px; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--panel); cursor: pointer;
+}
+.settings .nets button[aria-pressed=true] { border-color: var(--cyan); background: rgba(92,211,255,.14); }
+.settings .bars { font-family: var(--mono); color: var(--cyan); white-space: nowrap; }
+.settings .msg { min-height: 1.5em; color: var(--muted); }
+.settings .msg[data-tone=ok] { color: #6ee7a8; }
+.settings .msg[data-tone=warn] { color: var(--amber); }
+.settings .msg[data-tone=err] { color: var(--coral); }
+.settings .note { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.settings .columns, .settings .checks { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); }
+.settings .checks label { cursor: pointer; overflow-wrap: anywhere; }
+.settings fieldset { border: 1px solid var(--line); border-radius: 12px; padding: 14px; min-width: 0; }
+.settings legend { color: var(--muted); padding: 0 6px; }
+.settings .panel > * + *, .settings form:not(.row) > * + *, .settings #sections, .settings #refresh { margin-top: 16px; }
+.settings #sections button { background: transparent; border: 1px solid var(--line); color: var(--muted); padding: 10px 14px; border-radius: 10px; cursor: pointer; }
+.settings #sections button[aria-pressed=true] { background: var(--panel-solid); border-color: var(--cyan); color: var(--cyan); }
+.settings #notice { margin: 10px 0; }
+.settings #filters { align-items: end; }
+.settings #filters .field { flex: 1 1 200px; }
+.settings .records li { padding: 14px 0; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.settings .records li div { flex: 1 1 260px; overflow-wrap: anywhere; }
+.settings .records .note { margin-top: 6px; }

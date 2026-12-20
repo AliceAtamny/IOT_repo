@@ -1,116 +1,215 @@
-// Included inside WifiSettingsUi to reuse its existing touch dispatcher and keyboard.
-enum PlayerButton : uint8_t {
-  P_OPEN=40,P_PREV,P_NEXT,P_NEW,P_NAME,P_LEVEL,P_SCAN,P_SAVE,P_REVOKE,
-  P_ACTIVE,P_DELETE,P_CANCEL,P_CONFIRM,P_LOCAL,P_CLOUD
-};
-players::Request draft_{};
-int selected_=0;
-bool playerPin_=false;
-const char *notice_="";
-const char *confirm_=nullptr;
-uint32_t drawnToken_=0;
-const char *drawnHint_=nullptr;
-void cancelPlayerScan() {
-  if (draft_.token && players::scan.token==draft_.token) players::scan={};
-  draft_.token=0;
+// Scoped profiles, NFC enrollment and session history. The WSS service owns
+// the scan lease and never returns a card UID to the form.
+char profileName_[19] = "", filterId_[23] = "";
+uint8_t level_ = 1, resultFilter_ = 0;
+bool scanning_ = false, captured_ = false, duplicate_ = false, leaveScan_ = false;
+uint32_t lastScanPoll_ = 0;
+
+void resetProfile() {
+  profileName_[0] = filterId_[0] = 0;
+  resultFilter_ = 0;
+  scanning_ = captured_ = duplicate_ = leaveScan_ = false;
 }
-void selectPlayer(int index) {
-  using namespace players;
-  cancelPlayerScan();
-  draft_={};
-  draft_.version=generation;
-  draft_.level=1;
+JsonObjectConst profile() {
+  if (selected_ < 0) return {};
+  return page_["players"][selected_].as<JsonObjectConst>();
+}
+void selectProfile(int index) {
   selected_=index;
-  if (index>=0 && index<cache.dir.count) {
-    const Profile &p=cache.dir.rows[index];
-    strcpy(draft_.name,p.name);
-    strcpy(draft_.id,p.id);
-    draft_.level=p.level;
-  } else selected_=-1;
-  confirm_=nullptr;
-  notice_="";
-  go(Screen::PLAYERS);
+  JsonObjectConst p=profile();
+  strlcpy(profileName_,p["name"] | "",sizeof(profileName_));
+  level_=p["level"] | 1;
+  go(Screen::PROFILES);
 }
-void drawPlayers() {
-  using namespace players;
-  header("Players");
-  drawnToken_=generation;
-  drawnHint_=draft_.token ? scanText() : summary();
-  text(8,34,*notice_ ? notice_ : drawnHint_,1,ui::AMBER);
-  bool existing=*draft_.id;
-  int i=cache.dir.find(draft_.id);
-  const Profile *p=i>=0 ? &cache.dir.rows[i] : nullptr;
-  text(8,49,*draft_.name ? draft_.name : "New player",2);
-  text(8,70,existing ? draft_.id : "Enter name, scan card, confirm");
-  if (confirm_) {
-    text(8,99,confirm_,2,ui::CORAL);
-    addBtn({6,158,150,42},"Confirm",P_CONFIRM,ui::GREEN);
-    addBtn({164,158,150,42},"Cancel",P_CANCEL);
-  } else if (cache.conflict) {
-    text(8,94,"The other copy will be discarded.");
-    addBtn({6,128,150,40},"Keep local",P_LOCAL);
-    addBtn({164,128,150,40},"Keep cloud",P_CLOUD);
-    addBtn({6,184,150,40},"Back",B_BACK);
-  } else {
-    if (p) text(166,70,p->active ? (*p->card ? "Active / card" : "Active / no card") : "Inactive");
-    addBtn({222,2,94,24},"Back",B_BACK,ui::CYAN,1);
-    addBtn({4,84,74,34},"Prev",P_PREV);
-    addBtn({82,84,74,34},"Next",P_NEXT);
-    addBtn({160,84,156,34},"New player",P_NEW,ui::GREEN);
-    addBtn({4,122,100,34},"Name",P_NAME);
-    addBtn({109,122,100,34},draft_.level==1 ? "300 s" : draft_.level==2 ? "240 s" : "180 s",P_LEVEL);
-    addBtn({214,122,102,34},"Scan",P_SCAN);
-    addBtn({4,160,152,34},"Confirm",P_SAVE,ui::GREEN);
-    addBtn({164,160,152,34},"Revoke",P_REVOKE,ui::AMBER,2,p && *p->card);
-    addBtn({4,198,152,34},p && p->active ? "Deactivate" : "Activate",P_ACTIVE,ui::VIOLET,2,p);
-    // Ten button slots plus Delete.
-    addBtn({164,198,152,34},"Delete",P_DELETE,ui::CORAL,2,p);
+void drawProfile() {
+  title("Players");
+  JsonObjectConst p=profile();
+  const bool exists=!p.isNull(), active=p["active"] | false, card=p["assigned"] | false;
+  text(8,33,*profileName_ ? profileName_ : exists ? "-" : "No player selected",2);
+  if (exists) {
+    line(53,p["id"] | "",ui::MUTED);
+    text(162,53,active ? "Active" : "Inactive",1,active ? ui::GREEN : ui::AMBER);
+    if (mayEdit_) text(222,53,card ? "Card linked" : "No card");
+  }
+  if (scanning_) {
+    line(82,captured_ ? "Card captured" : "Hold a card to the reader",ui::CYAN);
+    if (duplicate_) line(105,"Already assigned. Try another card.",ui::AMBER);
+    else if (!captured_) line(105,"Scan expires after 45 seconds.");
+    else if (card) line(105,"Confirming will replace the previous card.",ui::AMBER);
+    tile(4,"Cancel",B_HOME);
+    tile(5,"Confirm",B_SAVE,ui::GREEN,captured_);
+    drawButtons();
+    return;
+  }
+  pager(selected_,page_["players"].size());
+  if (admin_) addBtn({162,78,154,33},"New player",B_NEW,ui::GREEN,1);
+  if (exists) {
+    char level[32]; snprintf(level,sizeof(level),"Difficulty %u",level_);
+    line(65,level,ui::MUTED);
+    tile(5,"Results",B_PROFILE_HISTORY,ui::VIOLET,mayViewGames_);
+    if (mayEdit_) {
+      addBtn({4,116,101,37},"Name",B_NAME);
+      addBtn({110,116,101,37},"Level",B_LEVEL);
+      addBtn({216,116,100,37},card ? "Replace" : "Assign",B_CARD);
+      addBtn({4,157,101,37},active ? "Deactivate" : "Activate",B_ACTIVE,ui::AMBER,1);
+      addBtn({110,157,101,37},"Revoke",B_REVOKE,ui::CORAL,1,card);
+      if (admin_) addBtn({216,157,100,37},"Delete",B_DELETE,ui::CORAL,1);
+      tile(4,"Save",B_SAVE,ui::GREEN);
+    }
+  } else if (admin_) {
+    line(143,"Tap New player to enter a name and scan a card.");
   }
   drawButtons();
 }
-void playerAction(uint8_t b) {
-  using namespace players;
-  notice_="";
-  if (b==P_OPEN) {
-    if (!physical_) { selectPlayer(0); return; }
-    playerPin_=true;
-    go(Screen::PIN);
+void startScan() {
+  JsonDocument body;
+  body["op"]="scan";
+  body["id"]=profile()["id"] | "";
+  submit(body,Reply::SCAN);
+}
+void pollCard() {
+  if (scanning_ && !captured_ && awaiting_==Reply::NONE && millis()-lastScanPoll_>=900) {
+    lastScanPoll_=millis();
+    request("scanStatus",Reply::SCAN_STATUS);
+  }
+}
+void scanResponse(Reply reply, JsonDocument &d) {
+  if (leaveScan_) { home(); return; }
+  bool got=d["captured"] | false, duplicate=d["duplicate"] | false;
+  if (reply==Reply::SCAN_STATUS && got==captured_ && duplicate==duplicate_) return;
+  scanning_=true;
+  captured_=got;
+  duplicate_=duplicate;
+  go(Screen::PROFILES);
+}
+void profileButton(uint8_t id) {
+  if (id==B_PREV || id==B_NEXT) {
+    selectProfile(selected_<0 && id==B_PREV ? int(page_["players"].size())-1 : selected_+(id==B_NEXT ? 1 : -1));
     return;
   }
-  if (draft_.version!=generation && b!=P_CANCEL) {
-    selectPlayer(0); notice_="Directory changed. Review and retry"; go(Screen::PLAYERS); return;
+  if (id==B_PROFILE_HISTORY && mayViewGames_) {
+    strlcpy(filterId_,profile()["id"] | "",sizeof(filterId_));
+    history();
+    return;
   }
-  int n=cache.dir.count;
-  int i=cache.dir.find(draft_.id);
-  switch (b) {
-    case P_PREV: selectPlayer(selected_<=0 ? n-1 : selected_-1); return;
-    case P_NEXT: selectPlayer(selected_+1>=n ? 0 : selected_+1); return;
-    case P_NEW: selectPlayer(-1); go(Screen::PLAYER_NAME); return;
-    case P_NAME: go(Screen::PLAYER_NAME); return;
-    case P_LEVEL: draft_.level=draft_.level%3+1; break;
-    case P_CANCEL: selectPlayer(selected_); return;
-    case P_SCAN:
-      draft_.token= draft_.token ? draft_.token : (esp_random() | 1);
-      strcpy(draft_.op,"scan");
-      if (const char *err=apply(draft_)) { notice_=err; cancelPlayerScan(); }
+  if (!mayEdit_) return;
+  switch (id) {
+    case B_NEW:
+      if (!admin_) break;
+      selected_=-1; profileName_[0]=0; level_=1;
+      editField(B_NAME,"New player name (1-18)","",18);
       break;
-    case P_DELETE: confirm_="Delete this player?"; strcpy(draft_.op,"delete"); break;
-    case P_REVOKE: confirm_="Revoke card?"; strcpy(draft_.op,"revoke"); break;
-    case P_ACTIVE:
-      confirm_="Change active status?";
-      strcpy(draft_.op,i>=0 && cache.dir.rows[i].active ? "disable" : "enable"); break;
-    case P_LOCAL: confirm_="Overwrite cloud copy?"; strcpy(draft_.op,"local"); break;
-    case P_CLOUD: confirm_="Discard local changes?"; strcpy(draft_.op,"cloud"); break;
-    case P_SAVE: strcpy(draft_.op,*draft_.id ? "save" : "create"); break;
+    case B_NAME: editField(id,"Player name (1-18)",profileName_,18); break;
+    case B_LEVEL: level_=level_%3+1; go(Screen::PROFILES); break;
+    case B_CARD: startScan(); break;
+    case B_SAVE:
+      // The captured-card preview already shows the target and replacement warning.
+      if (scanning_ && captured_) { action_=id; saveProfile(); }
+      else confirm(id,"Save changes?",profileName_,profile()["id"] | "");
+      break;
+    case B_DELETE:
+      if (admin_) confirm(id,"Delete profile?",profile()["name"] | "","Unlink accounts first. History is kept.");
+      break;
+    case B_ACTIVE: confirm(id,(profile()["active"] | false) ? "Deactivate profile?" : "Activate profile?",
+                           profile()["name"] | "",profile()["id"] | ""); break;
+    case B_REVOKE: confirm(id,"Revoke this card?",profile()["name"] | "",profile()["id"] | ""); break;
+    default: break;
   }
-  if (b==P_CONFIRM || b==P_SAVE) {
-    if (b==P_CONFIRM) cancelPlayerScan();
-    confirm_=nullptr;
-    if (const char *err=apply(draft_)) notice_=err;
-    else {
-      selectPlayer(i<0 ? cache.dir.count-1 : i);
-      notice_="Saved locally";
-    }
+}
+void saveProfile() {
+  if (!mayEdit_) return;
+  JsonObjectConst p=profile();
+  JsonDocument body;
+  body["id"]=p["id"] | "";
+  body["version"]=page_["version"];
+  body["confirm"]=true;
+  switch (action_) {
+    case B_SAVE:
+      body["op"]=p ? "save" : "create";
+      body["name"]=(const char *)profileName_;
+      body["level"]=level_;
+      if (captured_) body["useScan"]=true;
+      break;
+    case B_ACTIVE: body["op"]=(p["active"] | false) ? "disable" : "enable"; break;
+    case B_REVOKE: body["op"]="revoke"; break;
+    case B_DELETE: if (!admin_) return; body["op"]="delete"; break;
+    default: return;
   }
-  go(Screen::PLAYERS);
+  submit(body,Reply::SAVED);
+}
+
+const char *filterLabel() const {
+  return resultFilter_==0 ? "All results" : resultFilter_==1 ? "SUCCESS" : "TIMEOUT";
+}
+void history(bool more=false) {
+  JsonDocument body;
+  body["op"]="history";
+  if (*filterId_) body["playerId"]=(const char *)filterId_;
+  if (resultFilter_) body["result"]=filterLabel();
+  if (more) body["cursor"]=page_["cursor"];
+  submit(body,Reply::HISTORY);
+}
+void utc(uint64_t ms) {
+  if (!ms) return;
+  time_t when=ms/1000;
+  struct tm t;
+  char stamp[32];
+  if (gmtime_r(&when,&t) && strftime(stamp,sizeof(stamp),"%Y-%m-%d %H:%M UTC",&t))
+    line(143,stamp,ui::MUTED);
+}
+void drawHistory() {
+  title("History");
+  pager(selected_,page_["sessions"].size());
+  addBtn({162,78,154,33},filterLabel(),B_FILTER,ui::AMBER,1);
+  JsonObjectConst s=page_["sessions"][selected_].as<JsonObjectConst>();
+  if (s) {
+    char lineText[80];
+    snprintf(lineText,sizeof(lineText),"%.18s  /  %.12s  /  %.8s",s["playerName"] | "",s["sessionId"] | "",s["result"] | "");
+    line(38,lineText,ui::GREEN);
+    line(55,s["playerId"] | "",ui::MUTED);
+    snprintf(lineText,sizeof(lineText),"Level %u  %u s  %u moves  %u hits  %u pauses",s["level"] | 1u,
+             s["durationSec"] | 0u,s["moves"] | 0u,s["wallHits"] | 0u,s["pauses"] | 0u);
+    line(123,lineText);
+    utc(s["endedAt"] | uint64_t(0));
+    if (admin_) tile(5,"Delete",B_DELETE,ui::CORAL);
+  } else line(46,"No matching games on this page.",ui::MUTED);
+  tile(2,"First page",B_REFRESH);
+  tile(3,"More",B_MORE,ui::CYAN,!page_["cursor"].isNull());
+  if (*filterId_) line(214,filterId_,ui::AMBER);
+  drawButtons();
+}
+void drawAudit() {
+  title("Audit log");
+  pager(selected_,page_["entries"].size());
+  JsonObjectConst entry=page_["entries"][selected_].as<JsonObjectConst>();
+  if (entry) {
+    line(35,entry["op"] | "",ui::GREEN);
+    line(53,entry["uid"] | "",ui::MUTED);
+    line(121,entry["target"] | "");
+    utc(entry["at"] | uint64_t(0));
+  } else line(35,"No events available.");
+  tile(5,"Refresh",B_REFRESH);
+  drawButtons();
+}
+void historyButton(uint8_t id) {
+  bool audit=screen_==Screen::EVENTS;
+  switch (id) {
+    case B_PREV: case B_NEXT:
+      selected_+=id==B_NEXT ? 1 : -1; go(screen_); break;
+    case B_REFRESH: if (audit) request("audit",Reply::AUDIT); else history(); break;
+    case B_FILTER: resultFilter_=(resultFilter_+1)%3; history(); break;
+    case B_MORE: history(true); break;
+    case B_DELETE:
+      if (admin_ && !audit) confirm(id,"Delete game history?",page_["sessions"][selected_]["sessionId"] | "",
+                                   "This permanently removes this result.");
+      break;
+    default: break;
+  }
+}
+void deleteSession() {
+  JsonDocument body;
+  body["op"]="historyDelete";
+  body["sessionId"]=page_["sessions"][selected_]["sessionId"];
+  body["confirm"]=true;
+  submit(body,Reply::SAVED);
 }

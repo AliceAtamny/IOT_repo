@@ -43,6 +43,9 @@
 #include <esp_wifi.h>
 #include <esp_random.h>
 #include "secrets_local.h"
+#ifdef ESCAPE_GATEWAY
+#include "device_setup.h"
+#endif
 
 #ifndef WIFI_CONNECT_TIMEOUT_MS
 #define WIFI_CONNECT_TIMEOUT_MS 20000   // one connection attempt
@@ -179,11 +182,22 @@ inline void loadSaved() {
     x.prefs.getString("ssid", x.saved.ssid, sizeof(x.saved.ssid));
     x.prefs.getString("pass", x.saved.pass, sizeof(x.saved.pass));
     x.hasSaved = x.saved.ssid[0] != 0;
-  } else {                                         // fresh install: the defaults from secrets_local.h
+  }
+#ifdef ESCAPE_GATEWAY
+  if (!x.hasSaved || digitalRead(0)==LOW) {
+    // BOOT during startup selects only the pre-provisioned recovery network.
+    // All actions still require live gateway authentication.
+    strlcpy(x.saved.ssid,deviceSetup::identity.ssid,sizeof(x.saved.ssid));
+    strlcpy(x.saved.pass,deviceSetup::identity.psk,sizeof(x.saved.pass));
+    x.hasSaved=true;
+  }
+#else
+  else {
     strlcpy(x.saved.ssid, WIFI_SSID, sizeof(x.saved.ssid));
     strlcpy(x.saved.pass, WIFI_PASSWORD, sizeof(x.saved.pass));
     x.hasSaved = validSsid(x.saved.ssid) && strcmp(x.saved.ssid, "YOUR_WIFI_NAME") != 0;
   }
+  #endif
   x.parkChannel = x.prefs.getUChar("ch", 1);
   if (x.parkChannel < 1 || x.parkChannel > 13) x.parkChannel = 1;
 }
@@ -440,6 +454,13 @@ inline void wifiManagerLoop() {
   if (r.forget) {
     eraseSaved();
     if (!x.isTrying) { WiFi.disconnect(false, false); x.st = WifiState::NO_NETWORK; x.lastError = WifiError::NONE; parkRadio(); }
+#ifdef ESCAPE_GATEWAY
+    x.isTrying=false;
+    strlcpy(x.saved.ssid,deviceSetup::identity.ssid,sizeof(x.saved.ssid));
+    strlcpy(x.saved.pass,deviceSetup::identity.psk,sizeof(x.saved.pass));
+    x.hasSaved=true;
+    startAttempt(x.saved);
+#endif
     Serial.println("[WIFI] saved network forgotten");
   }
   if (r.connect) {

@@ -5,44 +5,49 @@
 #include <Preferences.h>
 #endif
 
+// One writer (the gateway). The device has read-only directory/settings rules.
+// NVS retains identification and timer data only, never administrative grants.
 namespace players {
 struct Cache {
   Directory dir;
   bool dirty, conflict;
 };
+struct Settings {
+  uint32_t version=0;
+  uint16_t seconds[3]={300,240,180};
+};
 static Cache cache{};
+static Settings settings;
 static Preferences flash;
+static bool storageOk, reader, fetchSettings, refreshPending;
 static uint32_t generation, nextSync;
-static bool storageOk, writing, uploading, reader, idle;
-static const char *status="Offline cache";
-static const char *path="/playerDirectory";
 static Directory remote;
-static uint32_t remoteRev;
-static bool remoteReady;
-static const char *summary() {
-  if (!storageOk) return "Storage unavailable";
-  if (cache.conflict) return remoteReady ? "Conflict: choose which copy to keep" : "Conflict: reconnect to resolve";
-  if (!firebaseCanSend() && !firebaseConnected()) return cache.dirty ? "Offline. Changes saved locally" : "Offline cache";
-  return cache.dirty ? "Local changes pending sync" : status;
+
+inline bool validSettings(const Settings &s) {
+  for (auto n:s.seconds) if (n<30 || n>3600) return false;
+  return true;
 }
 inline void begin(bool nfc) {
   reader=nfc;
-  generation=esp_random() | 1;
   storageOk=flash.begin("players",false);
-  if (storageOk && flash.isKey("v1"))
+  if (!storageOk) return;
+  if (flash.isKey("v1")) {
     storageOk=flash.getBytesLength("v1")==sizeof(cache) &&
       flash.getBytes("v1",&cache,sizeof(cache))==sizeof(cache) && valid(cache.dir);
-}
-inline bool commit(const Cache &candidate,bool changed=true) {
-  if (!storageOk || flash.putBytes("v1",&candidate,sizeof(candidate))!=sizeof(candidate)) {
-    status="NVS write failed";
-    return false;
+    // Preserve any pre-upgrade edits for manual reconciliation. Never upload
+    // an unverified local snapshot with the new device identity.
+    if (storageOk && (cache.dirty || cache.conflict)) {
+      if (!flash.isKey("legacy")) storageOk=flash.putBytes("legacy",&cache,sizeof(cache))==sizeof(cache);
+      cache.conflict=true;
+    }
   }
-  cache=candidate;
-  if (changed) ++generation;
-  nextSync=0;
-  return true;
+  if (flash.isKey("timers")) {
+    Settings saved;
+    if (flash.getBytes("timers",&saved,sizeof(saved))==sizeof(saved) && validSettings(saved)) settings=saved;
+  }
 }
+inline void refresh() { refreshPending=true; nextSync=0; }
+
 inline bool decode(const String &body,Directory &out) {
   out={};
   if (body=="null") return true;
@@ -68,80 +73,42 @@ inline bool decode(const String &body,Directory &out) {
   }
   return valid(out);
 }
-inline String encode(const Directory &d) {
-  JsonDocument doc;
-  doc["revision"]=d.revision+1;
-  for (int i=0;i<d.count;i++) {
-    const Profile &p=d.rows[i];
-    JsonObject v=doc["profiles"][p.id].to<JsonObject>();
-    v["name"]=p.name;
-    v["difficulty"]=p.level;
-    v["active"]=bool(p.active);
-    if (*p.card) doc["cards"][p.card]=p.id;
-  }
-  String s;
-  if (doc.overflowed()) return s;
-  size_t expected=measureJson(doc);
-  s.reserve(expected+1);
-  if (serializeJson(doc,s)!=expected) return String();
-  return s;
-}
-inline bool same(const Directory &a,const Directory &b) {
-  if (a.count!=b.count) return false;
-  for (int i=0;i<a.count;i++) {
-    const Profile &p=a.rows[i];
-    int j=b.find(p.id);
-    if (j<0) return false;
-    const Profile &q=b.rows[j];
-    if (strcmp(p.name,q.name) || strcmp(p.card,q.card) || p.active!=q.active || p.level!=q.level) return false;
-  }
-  return true;
-}
+
 inline void received(bool ok,const String &body) {
-  uploading=false;
-  nextSync=millis()+10000;
-  if (!ok || !decode(body,remote)) {
-    status=ok ? "Invalid cloud directory" : "Cloud unavailable. Retrying";
-    remoteReady=false;
-    return;
-  }
-  if (cache.conflict && remoteReady && remoteRev!=remote.revision) ++generation;
-  remoteRev=remote.revision;
-  if (remoteRev<cache.dir.revision) { remoteReady=false; status="Cloud revision behind local"; return; }
-  if (remoteRev==cache.dir.revision && cache.dirty && !cache.conflict) {
-    nextSync=0;
-    writing=true; // rules require exactly current revision + 1
-    return;
-  }
-  if (remoteRev!=cache.dir.revision || !same(remote,cache.dir)) {
-    if ((cache.dirty || remoteRev==cache.dir.revision) && !same(remote,cache.dir)) {
-      if (!cache.conflict) {
-        Cache candidate=cache;
-        candidate.conflict=true;
-        if (!commit(candidate)) storageOk=false;
-      }
-      remoteReady=true;
-      return;
-    }
-    bool unchanged=!cache.conflict && same(remote,cache.dir);
-    // Verification alone must not invalidate open forms or the identified player.
-    if (!commit({remote,false,false},!unchanged)) return;
-  }
-  status="Synced";
-  nextSync=millis()+30000;
+  fetchSettings=true;
+  if (!ok || !storageOk || !decode(body,remote) || remote.revision<cache.dir.revision) return;
+  if (remote.revision==cache.dir.revision && !cache.conflict) return;
+  static Cache candidate;
+  candidate={remote,false,false};
+  ++generation;
+  if (flash.putBytes("v1",&candidate,sizeof(candidate))==sizeof(candidate)) cache=candidate;
+  else storageOk=false;
 }
-inline void sent(bool ok,const String &) {
-  // Read back even after a timeout. An acknowledged write can outlive the connection.
-  uploading=false;
-  nextSync=ok ? 0 : millis()+10000;
+inline void receivedSettings(bool ok,const String &body) {
+  if (!ok || body=="null") return;
+  JsonDocument doc;
+  if (deserializeJson(doc,body) || !doc["version"].is<uint32_t>()) return;
+  Settings next;
+  next.version=doc["version"].as<uint32_t>();
+  if (next.version<=settings.version) return;
+  const char *keys[]={"standard","advanced","expert"};
+  for (int i=0;i<3;i++) {
+    if (!doc[keys[i]].is<uint16_t>()) return;
+    next.seconds[i]=doc[keys[i]].as<uint16_t>();
+  }
+  if (!validSettings(next) || flash.putBytes("timers",&next,sizeof(next))!=sizeof(next)) return;
+  settings=next;
+  ++generation;
 }
 inline void sync() {
-  if (!storageOk || !firebaseCanSend() || (nextSync && int32_t(millis()-nextSync)<0)) return;
-  if (writing) {
-    if (cache.dir.revision==UINT32_MAX) { status="Directory revision exhausted"; return; }
-    String json=encode(cache.dir);
-    if (json.length() && firebaseSetJson(path,json,sent)) { uploading=true; writing=false; }
-    else nextSync=millis()+10000;
-  } else firebaseGet(path,received);
+  if (!storageOk || !firebaseCanSend()) return;
+  if (fetchSettings) {
+    if (firebaseGet("/gameSettings",receivedSettings)) fetchSettings=false;
+  } else if (refreshPending || !nextSync || int32_t(millis()-nextSync)>=0) {
+    if (firebaseGet("/playerDirectory",received)) {
+      refreshPending=false;
+      nextSync=millis()+30000;
+    }
+  }
 }
 }

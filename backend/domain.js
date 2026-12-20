@@ -1,0 +1,349 @@
+'use strict';
+
+// Only this trusted gateway can mutate accounts, game settings or the directory.
+// Browser and touch submit the same commands. ctx.card comes from the reader
+// session in the gateway, never the request JSON.
+const { randomBytes } = require('node:crypto');
+
+const UID = /^(?!__)[A-Za-z0-9_-]{1,128}$/;
+const PID = /^P-[A-F0-9]{20}$/;
+const SID = /^S-[0-9]{6}$/;
+const GAME = { standard: 300, advanced: 240, expert: 180, version: 0 };
+const ACCOUNT_OPS = ['userCreate', 'userSave', 'userDelete'];
+const PLAYER_OPS = ['create', 'save', 'delete', 'enable', 'disable', 'revoke'];
+const WRITES = [...ACCOUNT_OPS, ...PLAYER_OPS, 'settingsSave', 'historyDelete'];
+const allowed = (user, key) => user.role === 'admin' ||
+  (user.role === 'facilitator' && user.permissions.includes(key));
+const inScope = (user, id, key) => user.role === 'admin' ||
+  (user.role === 'player' ? id === user.playerId : allowed(user, key) && user.assigned.includes(id));
+const fail = (status, message) => { throw Object.assign(new Error(message), {status}); };
+const check = (test, message) => { if (!test) fail(400, message); };
+const permit = test => { if (!test) fail(403, 'Access denied'); };
+const validUid = uid => typeof uid === 'string' && UID.test(uid) && !Object.hasOwn(Object.prototype, uid);
+const validEmail = email => typeof email === 'string' && email.length <= 63 &&
+  /^[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(email);
+const validName = name => typeof name === 'string' && name.trim() === name &&
+  /^[a-zA-Z0-9 ._'-]{1,18}$/.test(name) && /[a-zA-Z0-9]/.test(name);
+
+function version(actual, submitted) {
+  if (!Number.isSafeInteger(submitted) || submitted < 0 || (actual ?? 0) !== submitted)
+    fail(409, 'Changed elsewhere. Reload and retry');
+  if (submitted >= 0xffffffff) fail(409, 'Revision limit reached');
+  return submitted + 1;
+}
+
+// RTDB may call the updater with null before it knows the remote value.
+// A no-op compare-and-set on that value allows the server to retry with
+// current data. Do not perform external side effects in a transaction.
+async function change(ref, update) {
+  let failure;
+  const result = await ref.transaction(current => {
+    failure = null;
+    try { return update(structuredClone(current ?? {})); }
+    catch (err) { failure = err; return current; }
+  }, undefined, false);
+  if (failure) throw failure;
+  if (!result.committed) fail(409, 'Conflict. Reload and retry');
+}
+
+function publicUser(uid, row) {
+  return {
+    uid, name: row.name, email: row.email, role: row.role,
+    active: row.active === true && !row.pending,
+    assigned: row.assigned || [], permissions: row.permissions || [],
+    playerId: row.playerId || '', epoch: row.epoch
+  };
+}
+
+function accounts(data) {
+  return Object.entries(data.users || {}).map(([uid,row]) => publicUser(uid,row));
+}
+
+function validateAccount(body, users, profiles, target) {
+  const {role, name, email, assigned = [], playerId = '', permissions = [], active = true} = body;
+  check(validName(name), 'Enter a name of 1-18 letters, digits and punctuation');
+  check(validEmail(email), 'Invalid email address');
+  check(['admin','facilitator','player'].includes(role) && typeof active === 'boolean', 'Invalid role or status');
+  check(Array.isArray(permissions) && permissions.length <= 2 &&
+    new Set(permissions).size === permissions.length &&
+    permissions.every(p => p === 'players' || p === 'sessions'), 'Invalid permissions');
+  check(Array.isArray(assigned) && assigned.length <= 16 && new Set(assigned).size === assigned.length &&
+    assigned.every(id => typeof id === 'string' && PID.test(id) && profiles[id]), 'Unknown assigned player');
+  check(role === 'facilitator' || (!assigned.length && !permissions.length), 'Only facilitators receive assignments');
+  if (role === 'player') {
+    check(typeof playerId === 'string' && PID.test(playerId) && profiles[playerId], 'Select a player profile');
+    if (users.some(u => u.uid !== target && u.playerId === playerId)) fail(409, 'Player already linked');
+  } else check(playerId === '', 'Unexpected player link');
+  return {role, name, email:email.toLowerCase(), active, assigned, permissions, playerId};
+}
+
+function applyProfile(dir, body, card, users, id) {
+  const {op,name,level} = body;
+  dir.revision = version(dir.revision,body.version);
+  const profiles = dir.profiles ||= {};
+  const cards = dir.cards ||= {};
+  if (op === 'create') {
+    if (Object.keys(profiles).length >= 16) fail(409, 'Directory full');
+    if (profiles[id]) fail(409, 'ID collision. Retry');
+    check(card, 'Scan an NFC card first');
+    profiles[id] = {active:true};
+  }
+  const p = profiles[id];
+  if (!p) fail(404, 'Player missing');
+  if (op === 'delete' && users.some(u => u.playerId === id || u.assigned.includes(id)))
+    fail(409, 'Unlink this player and remove assignments first');
+  if (op === 'enable' && users.some(u => u.playerId === id && !u.active))
+    fail(409, 'Enable the linked account first');
+  if (op === 'create' || op === 'save') {
+    check(validName(name) && [1,2,3].includes(level), 'Invalid name or difficulty');
+    p.name = name;
+    p.difficulty = level;
+  }
+  if (card) {
+    check(['create','save'].includes(op) && typeof card === 'string' &&
+      /^[0-9A-F]{8}([0-9A-F]{6})?$/.test(card), 'Invalid NFC scan');
+    if (cards[card] && cards[card] !== id) fail(409, 'Card already assigned');
+  }
+  if (card || op === 'revoke' || op === 'delete')
+    for (const uid of Object.keys(cards)) if (cards[uid] === id) delete cards[uid];
+  if (card) cards[card] = id;
+  if (op === 'enable' || op === 'disable') p.active = op === 'enable';
+  if (op === 'delete') delete profiles[id];
+  return dir;
+}
+
+function createDomain({auth,db}) {
+  const read = async path => (await db.ref(path).get()).val();
+  const directory = async () => (await read('playerDirectory')) || {revision:0};
+  const accountData = async () => (await read('access')) || {version:0};
+
+  async function access(uid,epoch) {
+    permit(validUid(uid));
+    const row = await read('access/users/' + uid);
+    permit(row && row.active === true && !row.pending && ['admin','facilitator','player'].includes(row.role));
+    if (epoch !== undefined) permit(row.epoch === epoch);
+    if (row.role === 'player') {
+      permit(PID.test(row.playerId) && await read('playerDirectory/profiles/' + row.playerId + '/active') === true);
+    }
+    return publicUser(uid,row);
+  }
+
+  // Never put a request body, card number, credentials or email in the log.
+  async function append(uid, op, target, status) {
+    check(validUid(uid) && typeof op === 'string' && /^[A-Za-z0-9_.:-]{1,48}$/.test(op), 'Invalid audit event');
+    const ref = db.ref('audit').push();
+    const label = typeof target === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(target) ? target : '';
+    await ref.set({at:Date.now(),uid,op,target:label,status});
+    return ref;
+  }
+  async function audit(uid, op, target) { await append(uid, op, target, 'authorized'); }
+
+  async function profileList(user) {
+    permit(user.role === 'player' || allowed(user,'players') || allowed(user,'sessions'));
+    const dir = await directory();
+    const players = [];
+    for (const [id,p] of Object.entries(dir.profiles || {})) {
+      if (!inScope(user,id,'players') && !inScope(user,id,'sessions')) continue;
+      players.push({id,name:p.name,level:p.difficulty,active:p.active,
+        assigned: (user.role === 'player' || allowed(user,'players')) && Object.values(dir.cards || {}).includes(id)});
+    }
+    return {players,version:dir.revision};
+  }
+
+  // Read history in bounded pages. The cursor is always an authorized session.
+  async function history(user,b) {
+    permit(user.role === 'player' || allowed(user,'sessions'));
+    if (b.playerId) permit(typeof b.playerId === 'string' && inScope(user,b.playerId,'sessions'));
+    if (b.result) check(['TIMEOUT','SUCCESS'].includes(b.result),'Unknown result');
+    if (b.cursor) check(typeof b.cursor === 'string' && SID.test(b.cursor),'Invalid cursor');
+    const sessions = [];
+    let end = b.cursor || 'S-999999';
+    while (end) {
+      const query = db.ref('sessions').orderByKey().startAt('S-000000').endAt(end).limitToLast(32);
+      const chunk = Object.entries((await query.get()).val() || {}).sort(([a],[b]) => b.localeCompare(a));
+      end = null;
+      for (const [id,row] of chunk) {
+        if (!SID.test(id) || id !== row.sessionId || !inScope(user,row.playerId,'sessions') ||
+            (b.playerId && b.playerId !== row.playerId) || (b.result && b.result !== row.result)) continue;
+        if (sessions.length === 5) return {sessions,cursor:id};
+        const {playerId,playerName,puzzle,mode,level,mazeSize,result,durationSec,moves,wallHits,pauses,endedAt} = row;
+        sessions.push({sessionId:id,playerId,playerName,puzzle,mode,level,mazeSize,result,durationSec,moves,wallHits,pauses,endedAt});
+      }
+      if (chunk.length === 32) {
+        const oldest = chunk.at(-1)[0];
+        if (!SID.test(oldest)) fail(409,'Invalid session key');
+        if (oldest !== 'S-000000') end = 'S-' + String(Number(oldest.slice(2))-1).padStart(6,'0');
+      }
+    }
+    return {sessions};
+  }
+
+  async function ensureAdminRemains(users,target) {
+    for (const u of users) {
+      if (u.uid === target || u.role !== 'admin' || !u.active) continue;
+      try { if (!(await auth.getUser(u.uid)).disabled) return; }
+      catch (error) { if (error.code !== 'auth/user-not-found') throw error; }
+    }
+    fail(409,'Cannot remove the last active admin');
+  }
+
+  // Deactivate before revoking a linked login. Re-enabling the profile
+  // afterwards is deliberate so a lost card never silently regains access.
+  async function retireCard(id,unlink) {
+    await change(db.ref('playerDirectory'), dir => {
+      const profile = dir.profiles?.[id];
+      if (!profile) fail(409,'Missing profile');
+      profile.active = false;
+      if (unlink)
+        for (const [card,pid] of Object.entries(dir.cards || {})) if (pid === id) delete dir.cards[card];
+      dir.revision = version(dir.revision,dir.revision);
+      return dir;
+    });
+  }
+
+  async function accountMutation(actor,b,target) {
+    const creating = b.op === 'userCreate', deleting = b.op === 'userDelete';
+    const data = await accountData();
+    const nextVersion = version(data.version,b.version);
+    const old = data.users?.[target];
+    if (!creating && !old) fail(404,'Account missing');
+    if (creating && old) fail(409,'UID collision. Retry');
+    const users = accounts(data);
+    const next = deleting ? null : validateAccount(b,users,(await directory()).profiles || {},target);
+    if (old?.role === 'admin' && old.active &&
+        (!next?.active || next.role !== 'admin' || next.email !== old.email)) await ensureAdminRemains(users,target);
+    if (next) {
+      const projected = users.filter(u => u.uid !== target).concat(publicUser(target,next));
+      if (projected.length > 20 || Buffer.byteLength(JSON.stringify(projected)) > 6900)
+        fail(409, 'Account directory full');
+    }
+    // Only the display name can change without invalidating authorization.
+    const cosmetic = old && next && !old.pending && ['role','email','active','playerId','assigned','permissions']
+      .every(k => JSON.stringify(publicUser(target,old)[k]) === JSON.stringify(next[k]));
+    if (cosmetic) {
+      await auth.updateUser(target,{displayName:next.name});
+      await change(db.ref('access'), a => {
+        a.version = version(a.version,b.version);
+        a.users[target].name = next.name;
+        return a;
+      });
+      return;
+    }
+    if (old?.playerId && (old.playerId !== next?.playerId || !next?.active))
+      await retireCard(old.playerId, old.playerId !== next?.playerId);
+    if (next?.playerId && !next.active && next.playerId !== old?.playerId) await retireCard(next.playerId,false);
+
+    // An Auth change cannot be in a database transaction. Deny the changing
+    // principal until both stores agree. A failed change remains disabled and
+    // can be retried by another admin. No password crosses the admin panel.
+    const epoch = Math.max(Date.now(), (old?.epoch || 0)+1);
+    const token = randomBytes(16).toString('hex');
+    await change(db.ref('access'), a => {
+      a.version = version(a.version,b.version);
+      permit(a.users?.[actor]?.role === 'admin' && a.users[actor].active && !a.users[actor].pending);
+      a.users[target] = {...(old || next),active:false,pending:token,epoch};
+      return a;
+    });
+    let failure;
+    try {
+      if (creating) {
+        await auth.createUser({uid:target, email:next.email,displayName:next.name,
+          password:randomBytes(32).toString('base64url'),disabled:!next.active});
+      } else if (deleting) {
+        try { await auth.deleteUser(target); }
+        catch (err) { if (err.code !== 'auth/user-not-found') throw err; }
+      } else {
+        const patch = {displayName:next.name, disabled:!next.active};
+        if (next.email !== old.email) Object.assign(patch,{email:next.email,emailVerified:false,
+          password:randomBytes(32).toString('base64url')});
+        await auth.updateUser(target,patch);
+        await auth.revokeRefreshTokens(target);
+      }
+    } catch (err) { failure = err; }
+    await change(db.ref('access'), a => {
+      if (a.users?.[target]?.pending !== token) fail(409, 'Account changed. Reload');
+      a.version = version(a.version,nextVersion);
+      if (failure && !creating) delete a.users[target].pending;
+      else if (failure || deleting) delete a.users[target];
+      else a.users[target] = {...next,epoch};
+      return a;
+    });
+    if (failure) fail(409,creating ? 'Cannot create account. Check email' : 'Auth change failed. Account locked. Retry');
+  }
+
+  async function mutate(uid,b,ctx) {
+    const user = await access(uid,ctx.epoch);
+    const {op} = b;
+    const isProfile = PLAYER_OPS.includes(op);
+    const creating = op === 'create' || op === 'userCreate';
+    if (!creating) check(b.confirm === true, 'Confirmation required');
+    let target;
+    if (isProfile) {
+      target = creating ? 'P-'+randomBytes(10).toString('hex').toUpperCase() : b.id;
+      check(typeof target === 'string' && PID.test(target), 'Invalid profile ID');
+      permit(user.role === 'admin' || (user.role === 'facilitator' && !creating && op !== 'delete' &&
+        inScope(user,target,'players')));
+    } else {
+      permit(user.role === 'admin');
+      if (ACCOUNT_OPS.includes(op)) {
+        target = creating ? randomBytes(16).toString('hex') : b.uid;
+        check(validUid(target),'Invalid account');
+      } else if (op === 'historyDelete') {
+        target = b.sessionId;
+        check(typeof target === 'string' && SID.test(target),'Invalid session');
+      }
+    }
+
+    const log = await append(uid,op,target,'requested');
+    try {
+      if (isProfile) {
+        const users = accounts(await accountData());
+        await change(db.ref('playerDirectory'), dir => applyProfile(dir,b,ctx.card,users,target));
+      } else if (ACCOUNT_OPS.includes(op)) await accountMutation(uid,b,target);
+      else if (op === 'settingsSave') {
+        const {standard,advanced,expert} = b;
+        check([standard,advanced,expert].every(t => Number.isInteger(t) && t>=30 && t<=3600), 'Use 30-3600 seconds');
+        await change(db.ref('gameSettings'), s => ({standard,advanced,expert,version:version(s.version,b.version)}));
+      } else if (op === 'historyDelete') {
+        if (!(await read('sessions/'+target))) fail(404,'Session missing');
+        await db.ref().update({['sessions/'+target]:null, ['sessionTombstones/'+target]:Date.now()});
+      } else fail(400,'Unknown operation');
+    } catch (err) {
+      await log.update({status:'failed'});
+      throw err;
+    }
+    await log.update({status:'applied'});
+    return {ok:true};
+  }
+
+  // One gateway for the single physical console. Serialize cross-service
+  // changes and re-check the actor after waiting. RTDB revisions detect stale UIs.
+  let tail = Promise.resolve();
+  async function run(uid,body,ctx={}) {
+    check(body && typeof body.op === 'string', 'Missing operation');
+    if (WRITES.includes(body.op)) {
+      const job = tail.then(() => mutate(uid,body,ctx));
+      tail = job.catch(() => {});
+      return job;
+    }
+    const user = await access(uid,ctx.epoch);
+    if (body.op === 'me') return user;
+    if (body.op === 'players') return profileList(user);
+    if (body.op === 'history') return history(user,body);
+    permit(user.role === 'admin');
+    if (body.op === 'users') {
+      const data = await accountData();
+      return {users:accounts(data), version:data.version};
+    }
+    if (body.op === 'settings') return (await read('gameSettings')) || {...GAME};
+    if (body.op === 'audit') {
+      const snap = await db.ref('audit').orderByKey().limitToLast(10).get();
+      return {entries:Object.values(snap.val() || {}).sort((a,b)=>b.at-a.at)};
+    }
+    fail(400,'Unknown operation');
+  }
+
+  return {access,run,audit};
+}
+
+module.exports = {createDomain,validUid,validEmail,validName,change};

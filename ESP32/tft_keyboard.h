@@ -24,12 +24,13 @@ class TftKeyboard {
   enum class Mode : uint8_t { LOWER, UPPER, SYMBOLS };
 
   /** title: shown above the field. masked: password (dots until the eye is pressed). */
-  void open(Adafruit_GFX &g, const char *title, uint8_t maxLen, bool masked, const char *initial = "",
-            Mode mode = Mode::LOWER) {
+  void open(Adafruit_GFX &g, const char *title, uint16_t maxLen, bool masked, const char *initial = "",
+            Mode mode = Mode::LOWER, bool canReveal = true) {
     g_ = &g;
     strlcpy(title_, title, sizeof(title_));
-    maxLen_ = min<uint8_t>(maxLen, sizeof(text_) - 1);
-    masked_ = masked; reveal_ = false; mode_ = mode;
+    maxLen_ = min<uint16_t>(maxLen, sizeof(text_) - 1);
+    masked_ = masked; canReveal_ = canReveal; reveal_ = false; mode_ = mode;
+    wipe();
     strlcpy(text_, initial ? initial : "", maxLen_ + 1);
     pressedKey_ = -1;
     draw();
@@ -71,7 +72,7 @@ class TftKeyboard {
                      drawGrid(); drawCtrl(0, false); break;
       case KEY_SPACE: type(' '); break;
       case KEY_BACK: if (lastRepeat_ == 0) backspace(); break;
-      case KEY_EYE: if (masked_) { reveal_ = !reveal_; drawField(); drawCtrl(3, false); } break;
+      case KEY_EYE: if (masked_ && canReveal_) { reveal_ = !reveal_; drawField(); drawCtrl(3, false); } break;
       case KEY_CLEAR: text_[0] = 0; drawField(); break;
       case KEY_CANCEL: return Result::CANCEL;
       case KEY_OK: return Result::OK;
@@ -86,9 +87,9 @@ class TftKeyboard {
 
   Adafruit_GFX *g_ = nullptr;
   char title_[40] = "";
-  char text_[65] = "";
-  uint8_t maxLen_ = 63;
-  bool masked_ = false, reveal_ = false;
+  char text_[257] = "";  // Also accommodates full email addresses
+  uint16_t maxLen_ = 63;
+  bool masked_ = false, canReveal_ = true, reveal_ = false;
   Mode mode_ = Mode::LOWER;
   int pressedKey_ = -1;
   uint32_t holdStart_ = 0, lastRepeat_ = 0;
@@ -142,8 +143,8 @@ class TftKeyboard {
         break;
       }
       case 3: {                                                   // eye icon (crossed when hidden)
-        ui::button(g, r, "", 1, ui::CYAN, pressed, masked_);
-        const uint16_t c = !masked_ ? ui::LINE : pressed ? ui::DARK : ui::TEXT;
+        ui::button(g, r, "", 1, ui::CYAN, pressed, masked_ && canReveal_);
+        const uint16_t c = !masked_ || !canReveal_ ? ui::LINE : pressed ? ui::DARK : ui::TEXT;
         const int16_t cx = r.x + r.w / 2, cy = r.y + r.h / 2;
         g.drawCircle(cx, cy, 8, c); g.fillCircle(cx, cy, 3, c);
         if (masked_ && !reveal_) g.drawLine(cx - 10, cy + 8, cx + 10, cy - 8, c);
