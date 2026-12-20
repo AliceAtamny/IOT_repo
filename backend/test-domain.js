@@ -193,6 +193,47 @@ test('history statistics: scope, filters, best time, success rate, late uploads 
   const empty = await stats('owner',{result:'SUCCESS',from:t0+30*day});
   assert.deepEqual([empty.totalGames,empty.successRate,empty.bestTime],[0,null,null]);
 });
+test('session IDs: new and old formats, several consoles, key paging, play order', async () => {
+  const db = memoryDb();
+  const {api,root} = await setup(db);
+  await root('create',{version:0,name:'Dana',level:1},{card:'ABCDEF01'});
+  const dana = (await root('players')).players[0].id;
+  const t0 = Date.UTC(2026,11,1), all = {};
+  const put = (id,n,endedAt) => { all[id] = {sessionId:id,playerId:dana,playerName:'Dana',puzzle:'maze',mode:'movement',level:1,mazeSize:5,
+    result:n%2?'SUCCESS':'TIMEOUT',durationSec:60+n%200,moves:n%50,wallHits:n%7,pauses:0,...(endedAt===null?{}:{endedAt})}; };
+  for (let n=1;n<=37;n++) put('S-'+String(n).padStart(6,'0'),n,t0+n*1000);                     // history before this change
+  const installs = ['0A1B2C3D','7F00FF01','C0FFEE42'];                                              // three consoles / a flash erase
+  installs.forEach((inst,k) => { for (let n=1;n<=133;n++) put('S-'+inst+'-'+String(n).padStart(6,'0'),n,n===50?null:t0+1e6*(k+1)+n*1000); });
+  await db.ref('sessions').set(all);
+  const total = Object.keys(all).length;                                                            // 437: more than two key pages
+
+  const st = await api.run('owner',{op:'historyStats'});
+  assert.equal(st.totalGames,total);
+  const ids = st.series.map(x => x.sessionId);
+  assert.equal(new Set(ids).size,ids.length);
+  assert.equal(ids.at(-1),'S-C0FFEE42-000133');                                                     // newest game last
+  const i49 = ids.indexOf('S-C0FFEE42-000049'), i50 = ids.indexOf('S-C0FFEE42-000050');
+  assert.equal(i50,i49+1);                                                                          // no-clock game stays in sequence
+
+  const seen = new Set();
+  let cursor, pages = 0;
+  do {
+    const page = await api.run('owner',{op:'history',...(cursor?{cursor}:{})});
+    for (const x of page.sessions) { assert(!seen.has(x.sessionId),'listed twice: '+x.sessionId); seen.add(x.sessionId); }
+    cursor = page.cursor; pages++;
+  } while (cursor && pages < 200);
+  assert.equal(seen.size,total);
+  assert.equal([...seen][0],'S-C0FFEE42-000133');
+  await assert.rejects(api.run('owner',{op:'history',cursor:'S-C0FFEE42-999999'}),{status:409});
+  await assert.rejects(api.run('owner',{op:'history',cursor:'S-c0ffee42-000001'}),{status:400});
+
+  await root('historyDelete',{sessionId:'S-7F00FF01-000002'});
+  assert.equal((await db.ref('sessions/S-7F00FF01-000002').get()).val(),null);
+  assert((await db.ref('sessionTombstones/S-7F00FF01-000002').get()).val());
+  await assert.rejects(root('historyDelete',{sessionId:'S-7F00FF01-00002'}),{status:400});
+  assert.equal((await api.run('owner',{op:'historyStats'})).totalGames,total-1);
+  assert.equal((await db.ref('sessions/S-000001').get()).val().sessionId,'S-000001');            // old history untouched
+});
 test('concurrent stale changes cannot remove the last enabled admin', async () => {
   const {root,add,list} = await setup();
   const second = await add('admin','Peer');

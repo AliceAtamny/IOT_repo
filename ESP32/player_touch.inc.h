@@ -164,7 +164,9 @@ void drawHistory() {
   JsonObjectConst s=page_["sessions"][selected_].as<JsonObjectConst>();
   if (s) {
     char lineText[80];
-    snprintf(lineText,sizeof(lineText),"%.18s  /  %.12s  /  %.8s",s["playerName"] | "",s["sessionId"] | "",s["result"] | "");
+    const char *sid=s["sessionId"] | "";                 // long IDs: show the end (install tail + counter)
+    if (strlen(sid)>12) sid+=strlen(sid)-12;
+    snprintf(lineText,sizeof(lineText),"%.18s  /  %.12s  /  %.8s",s["playerName"] | "",sid,s["result"] | "");
     line(38,lineText,ui::GREEN);
     line(55,s["playerId"] | "",ui::MUTED);
     snprintf(lineText,sizeof(lineText),"Level %u  %u s  %u moves  %u hits  %u pauses",s["level"] | 1u,

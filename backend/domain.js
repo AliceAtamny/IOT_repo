@@ -7,7 +7,9 @@ const { randomBytes } = require('node:crypto');
 
 const UID = /^(?!__)[A-Za-z0-9_-]{1,128}$/;
 const PID = /^P-[A-F0-9]{20}$/;
-const SID = /^S-[0-9]{6}$/;
+// Session IDs: "S-<install>-<counter>" (each console, and each flash erase, has
+// its own random install ID) or the original "S-<counter>". Never reused.
+const SID = /^S-(?:[0-9]{6}|[0-9A-F]{8}-[0-9]{6})$/;
 const GAME = { standard: 300, advanced: 240, expert: 180, version: 0 };
 const ACCOUNT_OPS = ['userCreate', 'userSave', 'userDelete'];
 const PLAYER_OPS = ['create', 'save', 'delete', 'enable', 'disable', 'revoke'];
@@ -166,26 +168,52 @@ function createDomain({auth,db}) {
       (b.to === undefined || (Number.isSafeInteger(row.endedAt) && row.endedAt <= b.to));
   }
 
-  // Statistics and progress over ALL matching sessions (read in pages of 200,
-  // at most 5000 sessions). Sessions are keyed by sessionId, so a result that
-  // was uploaded late (offline) or uploaded twice is still exactly one game.
-  async function historyStats(user,b) {
-    const keep = historyFilter(user,b);
+  // All matching sessions (read in key pages of 200, at most 5000 sessions).
+  // Each game is one key, so a result uploaded late (offline) or twice is one game.
+  async function matchingSessions(keep) {
     const rows = [];
-    let end = 'S-999999', scanned = 0;
-    while (end && scanned < 5000) {
-      const chunk = Object.entries((await db.ref('sessions').orderByKey().startAt('S-000000').endAt(end).limitToLast(200).get()).val() || {})
-        .sort(([x],[y]) => y.localeCompare(x));
-      scanned += chunk.length;
-      end = null;
-      for (const [id,row] of chunk) if (keep(id,row)) rows.push(row);
-      if (chunk.length === 200) {
-        const oldest = chunk.at(-1)[0];
-        if (!SID.test(oldest)) fail(409,'Invalid session key');
-        if (oldest !== 'S-000000') end = 'S-' + String(Number(oldest.slice(2))-1).padStart(6,'0');
-      }
+    let end = null, scanned = 0;
+    for (;;) {
+      let query = db.ref('sessions').orderByKey().startAt('S-');
+      query = query.endAt(end || 'S-\uf8ff').limitToLast(200);
+      const chunk = Object.entries((await query.get()).val() || {}).sort(([x],[y]) => y.localeCompare(x));
+      const fresh = end ? chunk.filter(([id]) => id < end) : chunk;     // endAt is inclusive: skip the overlap
+      scanned += fresh.length;
+      for (const [id,row] of fresh) if (keep(id,row)) rows.push(row);
+      if (chunk.length < 200 || !fresh.length || scanned >= 5000) return {rows,truncated:scanned >= 5000};
+      end = chunk.at(-1)[0];
     }
-    rows.sort((x,y) => x.sessionId.localeCompare(y.sessionId));       // play order (the console's counter)
+  }
+
+  // Play order across ID formats and consoles: by end time. A game without a
+  // clock time (endedAt missing) takes the time of the previous game of the
+  // same console (same install ID, lower counter), so it stays in sequence.
+  function playOrder(rows) {
+    const groups = new Map();
+    for (const r of rows) {
+      const m = /^S-(?:([0-9A-F]{8})-)?([0-9]{6})$/.exec(r.sessionId);
+      const key = m[1] || 'legacy';
+      if (!groups.has(key)) groups.set(key,[]);
+      groups.get(key).push({r,key,n:Number(m[2])});
+    }
+    const all = [];
+    for (const list of groups.values()) {
+      list.sort((a,b) => a.n - b.n);
+      let t = 0;
+      for (const g of list) { if (Number.isSafeInteger(g.r.endedAt)) t = Math.max(t,g.r.endedAt); g.t = t; all.push(g); }
+    }
+    all.sort((a,b) => a.t - b.t || a.key.localeCompare(b.key) || a.n - b.n);
+    return all.map(g => g.r);
+  }
+  const listed = r => {
+    const {sessionId,playerId,playerName,puzzle,mode,level,mazeSize,result,durationSec,moves,wallHits,pauses,endedAt} = r;
+    return {sessionId,playerId,playerName,puzzle,mode,level,mazeSize,result,durationSec,moves,wallHits,pauses,endedAt};
+  };
+
+  // Statistics and progress over all matching sessions.
+  async function historyStats(user,b) {
+    const {rows:found,truncated} = await matchingSessions(historyFilter(user,b));
+    const rows = playOrder(found);
     const wins = rows.filter(r => r.result === 'SUCCESS');
     const mean = (list,k) => list.length ? Math.round(10 * list.reduce((t,r) => t + r[k],0) / list.length) / 10 : null;
     const best = wins.reduce((m,r) => !m || r.durationSec < m.durationSec ? r : m,null);
@@ -211,33 +239,22 @@ function createDomain({auth,db}) {
       players: [...players.values()].sort((x,y) => y.games - x.games),
       series: rows.slice(-200).map(r => ({sessionId:r.sessionId,playerName:r.playerName,endedAt:r.endedAt ?? null,
         result:r.result,durationSec:r.durationSec,moves:r.moves,wallHits:r.wallHits})),
-      truncated: scanned >= 5000
+      truncated
     };
   }
 
-  // Read history in bounded pages. The cursor is always an authorized session.
+  // History in pages of 5, newest first. The cursor is the last session shown.
   async function history(user,b) {
     const keep = historyFilter(user,b);
     if (b.cursor) check(typeof b.cursor === 'string' && SID.test(b.cursor),'Invalid cursor');
-    const sessions = [];
-    let end = b.cursor || 'S-999999';
-    while (end) {
-      const query = db.ref('sessions').orderByKey().startAt('S-000000').endAt(end).limitToLast(32);
-      const chunk = Object.entries((await query.get()).val() || {}).sort(([a],[b]) => b.localeCompare(a));
-      end = null;
-      for (const [id,row] of chunk) {
-        if (!keep(id,row)) continue;
-        if (sessions.length === 5) return {sessions,cursor:id};
-        const {playerId,playerName,puzzle,mode,level,mazeSize,result,durationSec,moves,wallHits,pauses,endedAt} = row;
-        sessions.push({sessionId:id,playerId,playerName,puzzle,mode,level,mazeSize,result,durationSec,moves,wallHits,pauses,endedAt});
-      }
-      if (chunk.length === 32) {
-        const oldest = chunk.at(-1)[0];
-        if (!SID.test(oldest)) fail(409,'Invalid session key');
-        if (oldest !== 'S-000000') end = 'S-' + String(Number(oldest.slice(2))-1).padStart(6,'0');
-      }
+    const rows = playOrder((await matchingSessions(keep)).rows).reverse();
+    let from = 0;
+    if (b.cursor) {
+      from = rows.findIndex(r => r.sessionId === b.cursor) + 1;
+      if (from === 0) fail(409,'That session is no longer listed. Apply the filters again.');
     }
-    return {sessions};
+    const sessions = rows.slice(from,from + 5).map(listed);
+    return from + 5 < rows.length ? {sessions,cursor:sessions.at(-1).sessionId} : {sessions};
   }
 
   async function ensureAdminRemains(users,target) {

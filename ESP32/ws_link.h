@@ -52,6 +52,7 @@
 #include "web_server.h"
 #endif
 #include "perf_metrics.h"     // DEBUG_MODE timings (no effect when DEBUG_MODE is 0)
+#include "session_id.h"       // globally unique session IDs
 
 #if !defined(ARDUINOJSON_VERSION_MAJOR) || ARDUINOJSON_VERSION_MAJOR < 7
 #error "ws_link.h needs ArduinoJson 7.x (Library Manager: ArduinoJson by Benoit Blanchon)."
@@ -102,7 +103,7 @@ struct ConsoleState {
   GameState state = GameState::IDLE;
   char playerId[24] = "";        // permanent player ID, "" = null
   char playerName[24] = "";      // "" = null
-  char sessionId[12] = "";       // "S-000124", "" = null
+  char sessionId[SESSION_ID_SIZE] = "";   // "S-3FA9C21B-000124" (or old "S-000124"), "" = null
   uint16_t timeLeft = 300;
   uint16_t timeLimit = 300;
   uint8_t mazeSize = 5;

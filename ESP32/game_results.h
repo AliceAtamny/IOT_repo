@@ -44,6 +44,7 @@
 #include <Preferences.h>
 #include "firebase_link.h"
 #include "perf_metrics.h"     // DEBUG_MODE timings (no effect when DEBUG_MODE is 0)
+#include "session_id.h"
 
 #ifndef RESULTS_QUEUE_SIZE
 #define RESULTS_QUEUE_SIZE 5          // protocol §8
@@ -54,7 +55,7 @@
 
 /** One finished game, as stored under /sessions/<sessionId> (protocol §8). */
 struct GameRecord {
-  char sessionId[12] = "";     // "S-000124"
+  char sessionId[SESSION_ID_SIZE] = "";   // "S-3FA9C21B-000124" (or the old "S-000124")
   char playerId[24] = "";      // permanent player ID
   char playerName[24] = "";
   bool success = false;        // true = SUCCESS, false = TIMEOUT
@@ -72,14 +73,25 @@ struct GameRecord {
 
 /** Called once per record, after the write was confirmed AND the read-back matched. */
 typedef void (*ResultSavedFn)(const char *sessionId);
+/** Called when a record had to get a new session ID because a DIFFERENT game
+ *  already uses its ID in Firebase (the existing record is never changed). */
+typedef void (*ResultRenamedFn)(const char *oldId, const char *newId);
 
 /* ---------- internals (not for direct use) ---------- */
 namespace game_results_detail {
 
-enum class Step : uint8_t { IDLE, WRITING, VERIFYING };
+enum class Step : uint8_t { IDLE, WRITING, VERIFYING, CHECKING };
+
+/* Version 1 of the NVS blob (session IDs "S-NNNNNN", 12 bytes). Read once and
+ * converted, so results queued by the previous firmware are not lost. */
+struct GameRecordV1 {
+  char sessionId[12]; char playerId[24]; char playerName[24]; bool success; uint32_t durationSec;
+  uint16_t moves, wallHits, pauses; uint8_t mazeSize, level; uint64_t endedAt; int64_t perfQueuedUs; bool perfWriteTimed;
+};
+struct PersistedV1 { uint8_t version; uint8_t count; GameRecordV1 queue[RESULTS_QUEUE_SIZE]; };
 
 struct Persisted {             // the NVS blob: version, count, records
-  uint8_t version = 1;
+  uint8_t version = 2;
   uint8_t count = 0;
   GameRecord queue[RESULTS_QUEUE_SIZE];
 };
@@ -93,6 +105,8 @@ struct State {
   bool retryNow = true;        // try at once (new record, or the previous one succeeded)
   uint32_t lastTry = 0;
   ResultSavedFn onSaved = nullptr;
+  ResultRenamedFn onRenamed = nullptr;
+  String writeError;           // why the last write was refused (for the conflict check)
   uint32_t savedCount = 0;
   uint32_t failedCount = 0;
   String lastError;
@@ -122,9 +136,26 @@ inline void load() {
   Preferences prefs;
   if (prefs.begin("results", true)) {
     if (prefs.getBytesLength("queue") == sizeof(p) && prefs.getBytes("queue", &p, sizeof(p)) == sizeof(p) &&
-        p.version == 1 && p.count <= RESULTS_QUEUE_SIZE) {
+        p.version == 2 && p.count <= RESULTS_QUEUE_SIZE) {
       for (uint8_t i = 0; i < p.count; i++) { s.queue[i] = p.queue[i]; s.queue[i].perfQueuedUs = 0; s.queue[i].perfWriteTimed = true; }
       s.count = p.count;
+    } else if (prefs.getBytesLength("queue") == sizeof(PersistedV1)) {          // previous firmware's queue
+      static PersistedV1 v1;
+      if (prefs.getBytes("queue", &v1, sizeof(v1)) == sizeof(v1) && v1.version == 1 && v1.count <= RESULTS_QUEUE_SIZE) {
+        for (uint8_t i = 0; i < v1.count; i++) {
+          const GameRecordV1 &o = v1.queue[i];
+          GameRecord r;
+          strlcpy(r.sessionId, o.sessionId, sizeof(r.sessionId)); strlcpy(r.playerId, o.playerId, sizeof(r.playerId));
+          strlcpy(r.playerName, o.playerName, sizeof(r.playerName));
+          r.success = o.success; r.durationSec = o.durationSec; r.moves = o.moves; r.wallHits = o.wallHits;
+          r.pauses = o.pauses; r.mazeSize = o.mazeSize; r.level = o.level; r.endedAt = o.endedAt; r.perfWriteTimed = true;
+          s.queue[i] = r;
+        }
+        s.count = v1.count;
+        prefs.end();
+        persist();                                     // rewrite as version 2
+        prefs.begin("results", true);
+      }
     }
     prefs.end();
   }
@@ -202,15 +233,22 @@ inline void fail(const String &why) {
                 s.count ? s.queue[0].sessionId : "?", why.c_str(), (unsigned)(RESULTS_RETRY_MS / 1000));
 }
 
+inline void completeSaved(const char *how);
+
 inline void onRead(bool ok, const String &payload) {
   State &s = state();
   if (s.step != Step::VERIFYING || !s.count) return;
   if (!ok) { fail("read-back failed: " + payload); return; }
   String why;
   if (!matches(s.queue[0], payload, why)) { fail("read-back " + why); return; }
-  PERF_RECORD_SINCE(PERF_FB_END_TO_SAVED, s.queue[0].perfQueuedUs);   // includes any offline wait / 5 s retries
+  completeSaved("write confirmed and read-back matched");
+}
 
-  char id[12];
+/* The record is in Firebase exactly as we have it: remove it from the queue. */
+inline void completeSaved(const char *how) {
+  State &s = state();
+  PERF_RECORD_SINCE(PERF_FB_END_TO_SAVED, s.queue[0].perfQueuedUs);   // includes any offline wait / 5 s retries
+  char id[SESSION_ID_SIZE];
   strlcpy(id, s.queue[0].sessionId, sizeof(id));
   for (uint8_t i = 1; i < s.count; i++) s.queue[i - 1] = s.queue[i];   // oldest first
   s.count--;
@@ -218,14 +256,47 @@ inline void onRead(bool ok, const String &payload) {
   s.step = Step::IDLE;
   s.savedCount++;
   s.retryNow = true;                              // next record (if any) right away
-  Serial.printf("[RESULTS] %s SAVED: write confirmed and read-back matched (%u still queued)\n", id, s.count);
+  Serial.printf("[RESULTS] %s SAVED: %s (%u still queued)\n", id, how, s.count);
   if (s.onSaved) s.onSaved(id);
+}
+
+/* After a refused write: what is stored under our ID now?
+ *   - exactly our record  -> it was already saved (idempotent retry): done
+ *   - another game's data -> CONFLICT: never touch it; this game gets a new ID
+ *   - nothing, and the database refused us -> the ID is blocked (e.g. a deleted
+ *     session's tombstone): also a new ID
+ *   - nothing / no answer otherwise -> ordinary failure, retry in 5 s */
+inline void onChecked(bool ok, const String &payload) {
+  State &s = state();
+  if (s.step != Step::CHECKING || !s.count) return;
+  if (!ok) { fail("write failed (" + s.writeError + "), check failed: " + payload); return; }
+  String trimmed = payload; trimmed.trim();
+  const bool refused = s.writeError.indexOf("ermission") >= 0 || s.writeError.indexOf("denied") >= 0;
+  String why;
+  if (trimmed != "null" && matches(s.queue[0], payload, why)) { completeSaved("already stored with identical data (retry)"); return; }
+  if (trimmed == "null" && !refused) { fail("write failed: " + s.writeError); return; }
+  char newId[SESSION_ID_SIZE], oldId[SESSION_ID_SIZE];
+  strlcpy(oldId, s.queue[0].sessionId, sizeof(oldId));
+  if (!sessionIdRenew(newId, sizeof(newId))) { fail("session ID conflict, and no new ID could be saved"); return; }
+  for (uint8_t i = 0; i < s.count; i++)               // the same ID twice in the queue would never happen, but be safe
+    if (!strcmp(s.queue[i].sessionId, oldId)) strlcpy(s.queue[i].sessionId, newId, sizeof(s.queue[i].sessionId));
+  persist();
+  s.step = Step::IDLE;
+  s.retryNow = true;
+  Serial.printf("[RESULTS] CONFLICT: %s already holds a different game in Firebase (left unchanged). "
+                "This game is saved as %s instead.\n", oldId, newId);
+  if (s.onRenamed) s.onRenamed(oldId, newId);
 }
 
 inline void onWritten(bool ok, const String &payload) {
   State &s = state();
   if (s.step != Step::WRITING || !s.count) return;
-  if (!ok) { fail("write failed: " + payload); return; }
+  if (!ok) {                                       // refused or failed: look at what is there before retrying
+    s.writeError = payload;
+    s.step = Step::CHECKING;
+    if (!firebaseGet(firebaseSessionPath(s.queue[0].sessionId), onChecked)) fail("write failed: " + payload);
+    return;
+  }
   if (!s.queue[0].perfWriteTimed) {
     s.queue[0].perfWriteTimed = true;
     PERF_RECORD_SINCE(PERF_FB_END_TO_WRITE_OK, s.queue[0].perfQueuedUs);
@@ -240,6 +311,8 @@ inline void onWritten(bool ok, const String &payload) {
 
 /** Called with the sessionId of each record once it is really saved. */
 inline void resultsOnSaved(ResultSavedFn fn) { game_results_detail::state().onSaved = fn; }
+/** Called when a queued result moved to a new session ID after a conflict. */
+inline void resultsOnRenamed(ResultRenamedFn fn) { game_results_detail::state().onRenamed = fn; }
 
 /** Puts a finished game in the upload queue. Returns false (and keeps the
  *  queue as it is) if the sessionId is not "S-" + 6 digits, or the queue is

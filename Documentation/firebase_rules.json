@@ -34,8 +34,8 @@
     },
     "sessions": {
       "$sessionId": {
-        ".read": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists() && $sessionId.matches(/^S-[0-9]{6}$/)",
-        ".write": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists() && $sessionId.matches(/^S-[0-9]{6}$/) && newData.exists() && !root.child('sessionTombstones').child($sessionId).exists() && (!data.exists() || newData.child('endedAt').val() === data.child('endedAt').val())",
+        ".read": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists() && $sessionId.matches(/^S-([0-9]{6}|[0-9A-F]{8}-[0-9]{6})$/)",
+        ".write": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists() && $sessionId.matches(/^S-([0-9]{6}|[0-9A-F]{8}-[0-9]{6})$/) && newData.exists() && !root.child('sessionTombstones').child($sessionId).exists() && (!data.exists() || newData.child('endedAt').val() === data.child('endedAt').val())",
         ".validate": "newData.hasChildren(['sessionId','playerId','playerName','puzzle','mode','level','mazeSize','result','durationSec','moves','wallHits','pauses'])",
         "sessionId": {
           ".validate": "newData.val() === $sessionId && (!data.exists() || newData.val() === data.val())"

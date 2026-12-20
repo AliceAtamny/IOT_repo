@@ -42,6 +42,7 @@
 #include <HTTPClient.h>
 #include "secrets_local.h"
 #include "perf_metrics.h"     // DEBUG_MODE timings (no effect when DEBUG_MODE is 0)
+#include "session_id.h"
 
 #ifdef ESCAPE_GATEWAY
 #include "device_setup.h"
@@ -319,8 +320,7 @@ inline bool firebaseCanSend() {
 /** Where a game's result is stored: "/sessions/S-000124". Returns "" when the
  *  id is not "S-" followed by 6 digits, so a bad id never writes elsewhere. */
 inline String firebaseSessionPath(const char *sessionId) {
-  if (!sessionId || strlen(sessionId) != 8 || sessionId[0] != 'S' || sessionId[1] != '-') return String();
-  for (int i = 2; i < 8; i++) if (!isdigit((unsigned char)sessionId[i])) return String();
+  if (!sessionIdValid(sessionId)) return String();     // "S-XXXXXXXX-NNNNNN" or the old "S-NNNNNN"
   return String(FIREBASE_SESSIONS_ROOT) + "/" + sessionId;
 }
 

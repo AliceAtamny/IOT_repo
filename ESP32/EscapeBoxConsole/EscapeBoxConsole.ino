@@ -82,7 +82,7 @@ uint32_t lastRfidPoll = 0, rfidArmedAt = 0;
 bool rfidArmed = false;                     // the PN532 is searching for a card
 uint8_t rfidFails = 0;                      // commands in a row the reader did not accept
 uint16_t pauses = 0;
-uint32_t lastEndedSession = 0;
+char lastEndedId[SESSION_ID_SIZE] = "";     // session ID of the last finished game (shown after RESET)
 GameResult lastEndedResult = GameResult::NONE;
 char lastUnknownCard[24] = "";
 bool screenDirty = true;                    // redraw the whole screen
@@ -322,7 +322,6 @@ uint32_t screenKey() {
   for (const char *p = lastUnknownCard; *p; p++) k = k * 31 + *p;
   return k;
 }
-void formatSession(uint32_t n, char *out, size_t len) { snprintf(out, len, "S-%06lu", (unsigned long)(n % 1000000)); }
 void resetLiveFields() {
   game.timeLeft = game.timeLimit;
   game.robotX = 0; game.robotY = 0;
@@ -341,9 +340,10 @@ void handleCommand(const WsCommand &c) {
         return;
       }
       if (!game.playerId[0] || players::scan.token || identifiedVersion!=players::generation) { wsSendAck(c, WS_NO_PLAYER); return; }
-      const uint32_t n = prefs.getUInt("session", 0) + 1;
-      if (n>=1000000 || prefs.putUInt("session",n)!=sizeof(n)) { wsSendAck(c,"SESSION_STORAGE"); return; }                     // saved BEFORE the game begins (§8)
-      formatSession(n, game.sessionId, sizeof(game.sessionId));
+      // Globally unique ID "S-<install>-<counter>" (session_id.h), saved in NVS
+      // BEFORE the game begins (§8): resets, flash erasure and other consoles
+      // can never produce an ID that is already in Firebase.
+      if (!sessionIdNext(game.sessionId, sizeof(game.sessionId))) { wsSendAck(c,"SESSION_STORAGE"); return; }
       resetLiveFields();
       game.result = GameResult::NONE;
       game.resultSaved = SaveStatus::NONE;
@@ -368,8 +368,8 @@ void handleCommand(const WsCommand &c) {
       game.playerId[0] = 0; game.playerName[0] = 0;
       lastUnknownCard[0] = 0;
       resetLiveFields();
-      if (lastEndedSession) {                          // keep showing the last finished game (§3)
-        formatSession(lastEndedSession, game.sessionId, sizeof(game.sessionId));
+      if (lastEndedId[0]) {                            // keep showing the last finished game (§3)
+        strlcpy(game.sessionId, lastEndedId, sizeof(game.sessionId));
         game.result = lastEndedResult;
         game.resultSaved = resultsIsPending(game.sessionId) ? SaveStatus::PENDING : SaveStatus::SAVED;
       } else {
@@ -390,7 +390,7 @@ void endGame(GameResult r) {
   game.tilt = Tilt::NONE;
   game.resultSaved = SaveStatus::PENDING;
   wsSendEvent(r == GameResult::SUCCESS ? "GOAL_REACHED" : "TIME_UP");
-  lastEndedSession = strtoul(game.sessionId + 2, nullptr, 10);
+  strlcpy(lastEndedId, game.sessionId, sizeof(lastEndedId));
   lastEndedResult = r;
 
   GameRecord rec;                                      // protocol §8
@@ -594,6 +594,15 @@ void handleKey(char k) {
   }
 }
 
+/* A different game already had this ID in Firebase (left untouched): the
+ * result was re-filed under a new ID. Keep the screen and dashboards in step. */
+void onResultRenamed(const char *oldId, const char *newId) {
+  if (!strcmp(game.sessionId, oldId)) strlcpy(game.sessionId, newId, sizeof(game.sessionId));
+  if (!strcmp(lastEndedId, oldId)) strlcpy(lastEndedId, newId, sizeof(lastEndedId));
+  screenDirty = true;
+  sendState();
+}
+
 void onResultSaved(const char *id) {
   if (!strcmp(id, game.sessionId)) game.resultSaved = SaveStatus::SAVED;
   wsSendEvent("RESULT_SAVED", "sessionId", id);
@@ -648,6 +657,7 @@ void setup() {
   resultsBegin();                                      // results saved before a reset / power cut (NVS)
   startFirebase();
   resultsOnSaved(onResultSaved);
+  resultsOnRenamed(onResultRenamed);
 #if DEBUG_MODE
   espNowPerfBeginResponder();                          // answers EspNowPerfTest pings (developer only)
   Serial.println("[PERF] DEBUG_MODE on: measurements print here. Keys: p = report, x = reset");
