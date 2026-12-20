@@ -21,7 +21,7 @@ If Arduino keeps its sketchbook somewhere else, add `--sketchbook "<path>"`
 | What is missing on the second computer | Why git does not bring it | Symptom |
 |---|---|---|
 | `ESP32/secrets_local.h` | git-ignored (it holds keys) | Compile error `secrets_local.h: No such file`, or an old copy without `ADMIN_HOST` / `ADMIN_CA_PEM` |
-| Header copies in each sketch folder (`ESP32/EscapeBoxConsole/*.h`) | git-ignored; made by `tools/build_website.py` | Old code runs or the build fails after `git pull`, even though `ESP32/*.h` is correct |
+| Header copies in each sketch folder (`ESP32/EscapeBoxConsole/*.h`) | now committed (they were git-ignored before); made by `tools/build_website.py` | Old code runs if someone edits `ESP32/*.h` and forgets to re-run the script before committing |
 | Seeed PN532 library (`PN532_I2C.h`) | not in the Arduino Library Manager | `PN532_I2C.h: No such file or directory` |
 | A different ESP32 core / library major version | installed per computer | Many compile errors in Firebase or AsyncWebServer code |
 | Console provisioning (device Firebase account and Wi-Fi, stored in the ESP32's NVS) | kept on the board, not in git | Screen shows **USB setup required**; Firebase never signs in |
@@ -77,7 +77,7 @@ for example `C:\IOT\IOT_repo` or `~/IOT/IOT_repo`.
    the whole team: copy the values from your partner in person or from the
    Firebase console, not over chat. A secrets file from before the gateway
    (with only Wi-Fi and an email/password) is **not enough**.
-2. **Generated headers.** After every `git pull`:
+2. **Generated headers.** They are committed, so a fresh clone compiles. After editing anything in `ESP32/` (before committing), run:
    `python3 tools/build_website.py` (Windows: `py tools\build_website.py`).
    Arduino compiles the copies in the sketch folder, not `ESP32/*.h`.
 3. Open `ESP32/EscapeBoxConsole/EscapeBoxConsole.ino`, Verify, Upload.

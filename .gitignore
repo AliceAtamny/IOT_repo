@@ -1,13 +1,7 @@
 ESP32/SECRETS.h
 ESP32/secrets_local.h
-# Copies made by tools/build_website.py (edit the originals in ESP32/)
-ESP32/WebServerTest/*.h
-ESP32/WebSocketTest/*.h
-ESP32/FirebaseTest/*.h
-ESP32/GameResultTest/*.h
-ESP32/ConsoleTest/*.h
-ESP32/EscapeBoxConsole/*.h
-ESP32/EspNowPerfTest/*.h
+# Sketch-folder copies made by tools/build_website.py ARE committed, so a fresh
+# clone compiles. Edit the originals in ESP32/ and re-run the script.
 # macOS
 .DS_Store
 
