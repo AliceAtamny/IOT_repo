@@ -83,16 +83,17 @@ function createGateway({auth,db,domain,origin,apiKey,tls,post}) {
   return server;
 }
 if (require.main===module) {
-  const env=process.env;
+  const {loadEnv,requireConfig}=require('./config');
+  loadEnv();                                         // backend/.env, if present
+  const cfg=requireConfig(['server']);               // clear message instead of a stack trace
   const {initializeApp,applicationDefault}=require('firebase-admin/app');
   const {getAuth}=require('firebase-admin/auth');
   const {getDatabase}=require('firebase-admin/database');
   const {createDomain}=require('./domain');
-  check(env.FIREBASE_DATABASE_URL && !env.FIREBASE_AUTH_EMULATOR_HOST && !env.FIREBASE_DATABASE_EMULATOR_HOST);
-  const app=initializeApp({credential:applicationDefault(),databaseURL:env.FIREBASE_DATABASE_URL});
+  const app=initializeApp({credential:applicationDefault(),databaseURL:cfg.databaseURL});
   const auth=getAuth(app),db=getDatabase(app);
-  const server=createGateway({auth,db,domain:createDomain({auth,db}),origin:env.ADMIN_ORIGIN,
-    apiKey:env.FIREBASE_API_KEY,tls:{cert:fs.readFileSync(env.TLS_CERT),key:fs.readFileSync(env.TLS_KEY)}});
-  server.listen(Number(env.PORT||443));
+  const server=createGateway({auth,db,domain:createDomain({auth,db}),origin:cfg.origin,
+    apiKey:cfg.apiKey,tls:{cert:fs.readFileSync(cfg.tlsCert),key:fs.readFileSync(cfg.tlsKey)}});
+  server.listen(cfg.port);
 }
 module.exports={createGateway};

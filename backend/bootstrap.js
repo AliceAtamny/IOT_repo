@@ -34,9 +34,11 @@ async function bootstrap({auth,db}, uid, deviceUid, name) {
 }
 
 async function main() {
-  const databaseURL = process.env.FIREBASE_DATABASE_URL;
-  if (!databaseURL || process.argv.length !== 5) {
-    console.error('Set FIREBASE_DATABASE_URL and run node bootstrap.js ADMIN_UID DEVICE_UID "Admin name"');
+  const {loadEnv,requireConfig} = require('./config');
+  loadEnv();
+  const {databaseURL} = requireConfig(['bootstrap']);
+  if (process.argv.length !== 5) {
+    console.error('Run: npm run bootstrap -- ADMIN_UID DEVICE_UID "Admin name"');
     process.exitCode = 1;
     return;
   }

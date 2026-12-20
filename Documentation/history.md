@@ -13,4 +13,4 @@
 
 **Offline games and duplicates:** each game is stored once under its sessionId. The console keeps unsent results in NVS (up to 5, `game_results.h`) and uploads them when it is back online; re-uploading the same game replaces it with identical data (the database rules reject a change of `endedAt`), and deleted sessions are tombstoned. The history view refreshes every 30 s, so a synchronized offline game appears by itself. Games with no clock time (`endedAt` null, e.g. played before the console ever had internet time) are counted, but drop out when a date filter is set.
 
-**Tests:** `cd backend && npm test` (new: *history statistics…*) and `NODE_PATH=/tmp/escape-web-jsdom/node_modules node --test tools/test_website.js` (history tiles, charts, filters, escaping).
+**Tests:** `cd backend && npm test` (new: *history statistics…*) and `node --test tools/test_website.js` (after `npm install --prefix tools/.web-test --ignore-scripts --no-save jsdom@27`, see setup.md) (history tiles, charts, filters, escaping).

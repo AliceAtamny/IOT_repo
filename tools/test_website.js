@@ -1,8 +1,10 @@
 // Optional UI smoke tests with a mocked gateway. Run from the repository root.
-// npm install --prefix /tmp/escape-web-jsdom --ignore-scripts jsdom@27
-// NODE_PATH=/tmp/escape-web-jsdom/node_modules node --test tools/test_website.js
+// Same commands on Windows and macOS (jsdom goes to tools/.web-test, git-ignored):
+//   npm install --prefix tools/.web-test --ignore-scripts --no-save jsdom@27
+//   node --test tools/test_website.js
 'use strict';
-const {JSDOM} = require('jsdom');
+const {JSDOM} = (()=>{ try { return require('jsdom'); }
+  catch { return require(require('node:path').join(__dirname,'.web-test','node_modules','jsdom')); } })();
 const {readFileSync}=require('node:fs');
 const {test} = require('node:test');
 const assert=require('node:assert/strict');
