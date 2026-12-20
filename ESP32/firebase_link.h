@@ -38,6 +38,8 @@
 #include <FirebaseClient.h>
 #include <ArduinoJson.h>
 #include <time.h>
+#include <sys/time.h>
+#include <HTTPClient.h>
 #include "secrets_local.h"
 
 #if !defined(FIREBASE_API_KEY) || !defined(FIREBASE_USER_EMAIL) || !defined(FIREBASE_USER_PASSWORD) || !defined(FIREBASE_DATABASE_URL)
@@ -62,6 +64,7 @@ namespace firebase_link_detail {
 enum class Phase : uint8_t { WAIT_WIFI, WAIT_CLOCK, SIGNING_IN, READY };
 
 const uint32_t CLOCK_TIMEOUT_MS = 30000;     // then start NTP again
+const uint32_t HTTP_TIME_AFTER_MS = 8000;    // NTP silent this long -> read the time over HTTP
 const uint32_t AUTH_TIMEOUT_MS = 120000;     // as in the unit test
 const uint32_t REQUEST_TIMEOUT_MS = 20000;   // give up on a request with no answer
 
@@ -81,6 +84,7 @@ struct State {
   String uid;                     // uid of the request in flight
   FirebaseDone done = nullptr;
   String lastError;
+  bool httpTimeTried = false;     // HTTP time fallback tried in this WAIT_CLOCK round
 };
 
 inline State &state() { static State s; return s; }
@@ -92,6 +96,37 @@ inline RealtimeDatabase &db() { static RealtimeDatabase d; return d; }
 
 inline void setPhase(Phase p) { state().phase = p; state().phaseSince = millis(); }
 inline bool clockValid() { return time(nullptr) > 1700000000; }   // TLS needs the real date
+
+/* Fallback when NTP (UDP port 123) is blocked, as on the ICST lab network:
+ * read the "Date" header of a plain HTTP reply (port 80) and set the clock.
+ * Blocks for at most ~3 s, and only while the clock is not set yet. */
+inline bool setClockFromHttp(const char *url) {
+  HTTPClient http;
+  http.setTimeout(3000);
+  http.setConnectTimeout(3000);
+  if (!http.begin(url)) return false;
+  const char *keys[] = {"Date"};
+  http.collectHeaders(keys, 1);
+  int code = http.sendRequest("HEAD");
+  String date = http.header("Date");          // e.g. "Sun, 20 Dec 2026 16:30:00 GMT"
+  http.end();
+  if (code <= 0 || date.length() < 25) return false;
+  static const char *MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  char mon[4] = {0};
+  struct tm t = {};
+  if (sscanf(date.c_str(), "%*3s, %d %3s %d %d:%d:%d", &t.tm_mday, mon, &t.tm_year,
+             &t.tm_hour, &t.tm_min, &t.tm_sec) != 6) return false;
+  const char *m = strstr(MONTHS, mon);
+  if (!m) return false;
+  t.tm_mon = (m - MONTHS) / 3;
+  t.tm_year -= 1900;
+  setenv("TZ", "UTC0", 1); tzset();           // the console runs in UTC (configTime(0, 0, ...))
+  time_t epoch = mktime(&t);
+  if (epoch < 1700000000) return false;
+  struct timeval tv = { epoch, 0 };
+  settimeofday(&tv, nullptr);
+  return true;
+}
 
 /* The Realtime Database REST API reports refused requests (rules, bad auth) as a
  * body like {"error":"Permission denied"}, and FirebaseClient can hand that over
@@ -194,6 +229,7 @@ inline void firebaseLoop() {
     case Phase::WAIT_WIFI:
       if (WiFi.status() == WL_CONNECTED) {
         configTime(0, 0, "time.google.com", "pool.ntp.org");   // UTC, as in the unit test
+        s.httpTimeTried = false;
         setPhase(Phase::WAIT_CLOCK);
       }
       break;
@@ -207,6 +243,13 @@ inline void firebaseLoop() {
           s.appInitialized = true;
         }
         setPhase(Phase::SIGNING_IN);
+      } else if (!s.httpTimeTried && millis() - s.phaseSince > HTTP_TIME_AFTER_MS) {
+        s.httpTimeTried = true;
+        Serial.println("[FIREBASE] no NTP answer, reading the time over HTTP instead...");
+        if (setClockFromHttp("http://www.google.com/") || setClockFromHttp("http://neverssl.com/"))
+          Serial.println("[FIREBASE] clock set from HTTP Date header");
+        else
+          Serial.println("[FIREBASE] HTTP time failed too (is there internet on this WiFi?)");
       } else if (millis() - s.phaseSince > CLOCK_TIMEOUT_MS) {
         Serial.println("[FIREBASE] clock not synchronized yet (internet/NTP?), retrying");
         setPhase(Phase::WAIT_WIFI);
