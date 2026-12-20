@@ -330,6 +330,11 @@ void handleCommand(const WsCommand &c) {
   switch (c.cmd) {
     case WsCmd::START: {
       if (game.state != GameState::IDLE) { wsSendAck(c, WS_INVALID_STATE); return; }
+      if (resultsQueueFull()) {                        // never lose a result: 5 are still waiting for upload
+        Serial.println("[GAME] START refused: 5 results wait for upload. Connect the console to the internet.");
+        wsSendAck(c, "RESULTS_QUEUE_FULL");
+        return;
+      }
       if (!game.playerId[0] || players::scan.token || identifiedVersion!=players::generation) { wsSendAck(c, WS_NO_PLAYER); return; }
       const uint32_t n = prefs.getUInt("session", 0) + 1;
       if (n>=1000000 || prefs.putUInt("session",n)!=sizeof(n)) { wsSendAck(c,"SESSION_STORAGE"); return; }                     // saved BEFORE the game begins (§8)
@@ -634,6 +639,7 @@ void setup() {
   wifiManagerBegin();                                  // non-blocking: saved network (NVS) in the background
   startWebSocket();
   wifiUi.begin(tft, touch, TFT_ROTATION);
+  resultsBegin();                                      // results saved before a reset / power cut (NVS)
   startFirebase();
   resultsOnSaved(onResultSaved);
 #if DEBUG_MODE
@@ -653,8 +659,13 @@ void loop() {
   const bool gameActive = game.state == GameState::RUNNING || game.state == GameState::WAIT_READY;
   wifiSetQuiet(gameActive);
   wifiManagerLoop();
-  firebaseLoop();
-  resultsLoop();
+  // Firebase work (TLS connect, sign-in, uploads) can hold loop() for seconds,
+  // so it runs only between games: the upload starts as soon as a game ENDs
+  // and is retried every 5 s while idle. Gameplay itself never waits for it.
+  if (!gameActive) {
+    firebaseLoop();
+    resultsLoop();
+  }
   if (firebaseConnected() != game.firebaseConnected) {   // protocol §6 (b)
     game.firebaseConnected = firebaseConnected();
 #if DEBUG_MODE

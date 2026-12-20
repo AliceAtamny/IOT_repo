@@ -346,12 +346,13 @@ In this example the internet drops near the end of the game, to show that a resu
 - Erasing the whole flash (the Arduino IDE "Erase All Flash" option) resets the counter, so do not use that option after results have been uploaded.
 
 **Upload queue and `RESET`:**
-- When a game reaches `ENDED`, the console builds its record and puts it in an **upload queue in RAM** (up to 5 records, uploaded oldest first).
+- When a game reaches `ENDED`, the console builds its record and puts it in an **upload queue kept in NVS** (up to 5 records, uploaded oldest first). The queue survives a reset or power cut and is uploaded after the restart.
 - A record leaves the queue **only after Firebase confirms the write**. At that point the console sends `RESULT_SAVED`, and if it is the game in `sessionId`, it sets `resultSaved` to `true`.
-- If the upload fails, or `firebaseConnected` is `false`, the console retries every 5 seconds.
+- If the upload fails, or `firebaseConnected` is `false`, the console retries every 5 seconds. Firebase work runs only while no game is being played (`RUNNING`/`WAIT_READY`), so an upload never freezes a game; it starts as soon as a game ends.
+- **Queue full:** a queued result is never overwritten or dropped. While 5 results are waiting, `START` is refused with `"reason": "RESULTS_QUEUE_FULL"` until an upload frees a slot.
 - **`RESET` does not touch the queue**, so a finished result is still uploaded after `RESET`, and also after a new game starts.
 - Writing under `sessionId` means a repeated upload replaces the same record instead of creating a copy.
-- In the POC, the queue is not kept across a console restart.
+- Records are removed from the queue (and from NVS) only after the write is confirmed and read back. If power is lost between the confirmation and the NVS update, the record is uploaded again after the restart to the same path, which replaces it with identical data (no duplicate).
 
 **Never written to Firebase:**
 - games stopped by `RESET` before `ENDED`

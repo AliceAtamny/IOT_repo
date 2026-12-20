@@ -726,7 +726,8 @@ function createDashboard(maze) {
     NO_PLAYER: 'Scan a player card before starting.',
     INVALID_STATE: 'That action is not available right now.',
     UNKNOWN_COMMAND: 'The console did not recognise the command.',
-    BAD_JSON: 'The console could not read the message.'
+    BAD_JSON: 'The console could not read the message.',
+    RESULTS_QUEUE_FULL: '5 finished games are still waiting for upload. Connect the console to the internet before starting a new game.'
   };
   function onAck(a) { if (!a.ok) toast(ACK_TEXT[a.reason] || 'The console refused the command.', 'warn'); }
 

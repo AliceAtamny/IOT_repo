@@ -16,7 +16,12 @@
  *
  * The queue is independent of the game state: RESET does not touch it, so a
  * finished result is still uploaded after RESET or a new START (§8).
- * In the POC the queue is in RAM (5 records) and is lost on a power cut.
+ * PERSISTENT: the queue (5 records) is kept in NVS (Preferences namespace
+ * "results", one blob, written atomically on every change), so results
+ * survive a reset or a power cut and are uploaded after the restart.
+ * OVERFLOW: a full queue is never overwritten. resultsQueueFull() lets the
+ * game refuse to START a new game until a slot is free, so no result is
+ * ever dropped silently.
  *
  * Usage (header-only, include it in ONE .ino/.cpp file, after firebase_link.h):
  *   #include "firebase_link.h"
@@ -36,6 +41,7 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <Preferences.h>
 #include "firebase_link.h"
 #include "perf_metrics.h"     // DEBUG_MODE timings (no effect when DEBUG_MODE is 0)
 
@@ -72,7 +78,15 @@ namespace game_results_detail {
 
 enum class Step : uint8_t { IDLE, WRITING, VERIFYING };
 
+struct Persisted {             // the NVS blob: version, count, records
+  uint8_t version = 1;
+  uint8_t count = 0;
+  GameRecord queue[RESULTS_QUEUE_SIZE];
+};
+
 struct State {
+  bool loaded = false;
+  bool nvsOk = true;
   GameRecord queue[RESULTS_QUEUE_SIZE];
   uint8_t count = 0;
   Step step = Step::IDLE;
@@ -84,6 +98,39 @@ struct State {
   String lastError;
 };
 inline State &state() { static State s; return s; }
+
+/* Writes the whole queue as one NVS blob. NVS writes the new blob before it
+ * erases the old one, so a power cut keeps either the old or the new queue. */
+inline void persist() {
+  State &s = state();
+  static Persisted p;                                  // ~550 bytes: not on the stack
+  p = Persisted();
+  p.count = s.count;
+  for (uint8_t i = 0; i < s.count; i++) { p.queue[i] = s.queue[i]; p.queue[i].perfQueuedUs = 0; p.queue[i].perfWriteTimed = false; }
+  Preferences prefs;
+  s.nvsOk = prefs.begin("results", false) && prefs.putBytes("queue", &p, sizeof(p)) == sizeof(p);
+  prefs.end();
+  if (!s.nvsOk) Serial.println("[RESULTS] WARNING: could not save the queue to flash (kept in RAM only)");
+}
+
+/* Loads the queue saved before the last reset / power cut (once). */
+inline void load() {
+  State &s = state();
+  if (s.loaded) return;
+  s.loaded = true;
+  static Persisted p;
+  Preferences prefs;
+  if (prefs.begin("results", true)) {
+    if (prefs.getBytesLength("queue") == sizeof(p) && prefs.getBytes("queue", &p, sizeof(p)) == sizeof(p) &&
+        p.version == 1 && p.count <= RESULTS_QUEUE_SIZE) {
+      for (uint8_t i = 0; i < p.count; i++) { s.queue[i] = p.queue[i]; s.queue[i].perfQueuedUs = 0; s.queue[i].perfWriteTimed = true; }
+      s.count = p.count;
+    }
+    prefs.end();
+  }
+  if (s.count) Serial.printf("[RESULTS] %u result(s) from before the restart are waiting for upload (oldest %s)\n",
+                             s.count, s.queue[0].sessionId);
+}
 
 /* JSON text for a string: quotes, backslash and control characters escaped. */
 inline void appendJsonString(String &out, const char *s) {
@@ -167,6 +214,7 @@ inline void onRead(bool ok, const String &payload) {
   strlcpy(id, s.queue[0].sessionId, sizeof(id));
   for (uint8_t i = 1; i < s.count; i++) s.queue[i - 1] = s.queue[i];   // oldest first
   s.count--;
+  persist();                                      // only now, after Firebase confirmed it
   s.step = Step::IDLE;
   s.savedCount++;
   s.retryNow = true;                              // next record (if any) right away
@@ -199,6 +247,7 @@ inline void resultsOnSaved(ResultSavedFn fn) { game_results_detail::state().onSa
 inline bool resultsEnqueue(const GameRecord &r) {
   using namespace game_results_detail;
   State &s = state();
+  load();
   if (firebaseSessionPath(r.sessionId).isEmpty()) {
     Serial.printf("[RESULTS] ERROR: bad sessionId \"%s\", result not queued\n", r.sessionId);
     return false;
@@ -216,12 +265,14 @@ inline bool resultsEnqueue(const GameRecord &r) {
       s.queue[i].perfQueuedUs = queuedUs;
       s.queue[i].perfWriteTimed = writeTimed;
       s.retryNow = true;
+      persist();
       Serial.printf("[RESULTS] %s updated in the queue\n", r.sessionId);
       return true;
     }
   }
-  if (s.count >= RESULTS_QUEUE_SIZE) {
-    Serial.printf("[RESULTS] ERROR: queue full (%u), %s not queued\n", (unsigned)RESULTS_QUEUE_SIZE, r.sessionId);
+  if (s.count >= RESULTS_QUEUE_SIZE) {             // never overwrite: the game refuses START before this
+    Serial.printf("[RESULTS] ERROR: queue full (%u), %s NOT SAVED. Connect the console to the internet.\n",
+                  (unsigned)RESULTS_QUEUE_SIZE, r.sessionId);
     return false;
   }
   s.queue[s.count] = r;
@@ -229,6 +280,7 @@ inline bool resultsEnqueue(const GameRecord &r) {
   s.queue[s.count].perfWriteTimed = false;
   s.count++;
   s.retryNow = true;
+  persist();
   Serial.printf("[RESULTS] %s queued for upload (%u in queue)\n", r.sessionId, s.count);
   return true;
 }
@@ -237,6 +289,7 @@ inline bool resultsEnqueue(const GameRecord &r) {
 inline void resultsLoop() {
   using namespace game_results_detail;
   State &s = state();
+  load();
   if (s.step != Step::IDLE || s.count == 0) return;
   if (!s.retryNow && millis() - s.lastTry < RESULTS_RETRY_MS) return;
   if (!firebaseCanSend()) return;               // offline or busy: try as soon as it can
@@ -252,11 +305,16 @@ inline void resultsLoop() {
 inline bool resultsIsPending(const char *sessionId) {
   using namespace game_results_detail;
   State &s = state();
+  load();
   for (uint8_t i = 0; i < s.count; i++) if (!strcmp(s.queue[i].sessionId, sessionId)) return true;
   return false;
 }
 
-inline uint8_t resultsPendingCount() { return game_results_detail::state().count; }
+inline uint8_t resultsPendingCount() { game_results_detail::load(); return game_results_detail::state().count; }
+/** True when no further result fits: the game must not START a new game. */
+inline bool resultsQueueFull() { return resultsPendingCount() >= RESULTS_QUEUE_SIZE; }
+/** Call once in setup(): loads the results saved before a reset / power cut. */
+inline void resultsBegin() { game_results_detail::load(); }
 inline uint32_t resultsSavedCount() { return game_results_detail::state().savedCount; }
 inline uint32_t resultsFailedCount() { return game_results_detail::state().failedCount; }
 inline const String &resultsLastError() { return game_results_detail::state().lastError; }
