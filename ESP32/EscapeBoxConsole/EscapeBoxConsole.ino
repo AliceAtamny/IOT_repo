@@ -913,8 +913,19 @@ void setup() {
   tft.setCursor(20, 100);
   tft.print("Starting...");
 
-  if (!deviceSetup::begin()) {
-    centered("USB setup required",110,2,ILI9341_WHITE);
+  if (!deviceSetup::begin()) {                         // never provisioned: one clear screen, not two texts on top of each other
+    tft.fillScreen(C_BG);
+    tft.fillRect(0, 0, tft.width(), 38, C_HEADER);
+    centered("ESCAPE BOX", 9, 3, ILI9341_WHITE);
+    centered("First setup needed", 70, 2, C_SOFT);
+    centered("This console has no device", 110, 1, ILI9341_WHITE);
+    centered("account or Wi-Fi yet.", 124, 1, ILI9341_WHITE);
+    centered("1. Keep it connected by USB", 160, 1, C_GOAL);
+    centered("2. On the computer run:", 180, 1, C_GOAL);
+    centered("provision_device.py", 198, 2, ILI9341_WHITE);
+    centered("3. Type the Wi-Fi name and password", 228, 1, C_GOAL);
+    centered("Waiting for USB setup...", 270, 1, ILI9341_YELLOW);
+    centered("Documentation/setup.md, section 5", 300, 1, C_SOFT);
     return;
   }
   initNFC();
