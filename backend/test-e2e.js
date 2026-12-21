@@ -253,10 +253,19 @@ test('admin system end to end: accounts, roles, players and cards, game control,
   await until(() => tomLive.lastState()?.state === 'IDLE');
   assert.equal(tomLive.lastState().playerId,null);                                   // Tom sees a blank console
   assert.equal((await tomLive.command('START')).ok,false);
+  // Difficulty before the game: any facilitator with sessions, 1-3 only.
+  assert.equal((await tomLive.command('LEVEL',{level:5})).reason,'INVALID_LEVEL');
+  assert.equal((await tomLive.command('LEVEL',{level:2})).ok,true);
+  assert.deepEqual([sim.game.level,sim.game.mazeSize,sim.game.maze.length,sim.game.timeLimit],[2,9,81,480]);
+  assert.equal((await adminLive.command('LEVEL',{level:3})).ok,true);
+  await until(() => adminLive.lastState()?.mazeSize === 11);
+  assert.equal(adminLive.lastState().maze,sim.game.maze);                           // the board the website draws
   const start1 = await adminLive.command('START');
   assert.equal(start1.ok,true,JSON.stringify(start1));
   assert.equal(sim.game.state,'RUNNING');
   assert.equal((await tomLive.command('PAUSE')).ok,false);                          // someone else's running game
+  assert.equal((await adminLive.command('LEVEL',{level:1})).reason,'INVALID_STATE'); // never during a game
+  assert.equal(sim.game.level,3);
   assert.equal((await adminLive.command('RESET')).reason,'CONFIRM_REQUIRED');
   assert.equal(sim.game.state,'RUNNING');
   sim.endGame('SUCCESS');
@@ -268,7 +277,7 @@ test('admin system end to end: accounts, roles, players and cards, game control,
   assert.equal((await tomLive.command('PAUSE')).ok,true);
   assert.equal(sim.game.state,'PAUSED');
   assert.equal((await tomLive.command('RESET',{confirm:true})).ok,true);
-  report('live control: scope per player, reset confirmation, facilitator reset of ended game, player refused');
+  report('live control: difficulty before the game only, scope per player, reset confirmation, facilitator reset of ended game, player refused');
 
   /* 6. Wi-Fi through the console link, with step-up */
   assert.equal((await admin.act('wifiStatus')).ssid,'SimNet');
