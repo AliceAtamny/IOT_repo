@@ -64,6 +64,7 @@ const CONFIG = {
   OPEN_TIMEOUT_MS: 5000,     // give up on a connection attempt that hangs
   STALE_MS: 6000,            // no message for 3 keep-alives (§6 d: every 2 s) → link is dead
   TIME_LIMIT: 300,           // shown before the first `state`; the console's timeLimit wins
+  TIME_MIN: 30, TIME_MAX: 3600,   // protocol §2 SET_TIME: shortest and longest game (seconds)
   START: { x: 0, y: 0 },     // protocol §4: robot starts at (0,0)
 
   /* The fixed 5×5 maze. Edit it like a drawing:
@@ -246,10 +247,15 @@ function createSimulatedConsole(maze) {
       if (st.state !== 'PAUSED') return 'INVALID_STATE';
       st.state = 'WAIT_READY';          // play continues only after CONFIRM
     },
+    SET_TIME(msg) {                      // for the next game; RESET brings the usual time back
+      if (st.state !== 'IDLE') return 'INVALID_STATE';
+      if (!Number.isInteger(msg.seconds) || msg.seconds < CONFIG.TIME_MIN || msg.seconds > CONFIG.TIME_MAX) return 'INVALID_TIME';
+      st.timeLimit = st.timeLeft = msg.seconds;
+    },
     RESET() {                            // allowed in any state; upload queue untouched
       stopAutopilot();
       Object.assign(st, {
-        state: 'IDLE', playerId: null, playerName: null, timeLeft: st.timeLimit,
+        state: 'IDLE', playerId: null, playerName: null, timeLeft: T, timeLimit: T,
         robotX: CONFIG.START.x, robotY: CONFIG.START.y, moves: 0, wallHits: 0, tilt: 'NONE',
         sessionId: lastEnded ? lastEnded.sessionId : null,
         result: lastEnded ? lastEnded.result : null,
@@ -264,7 +270,7 @@ function createSimulatedConsole(maze) {
     const id = msg && Number.isInteger(msg.id) ? msg.id : -1;
     const cmd = msg && typeof msg.cmd === 'string' ? msg.cmd : '';
     if (!msg || msg.type !== 'command' || !COMMANDS[cmd]) return sendAck(id, cmd, false, 'UNKNOWN_COMMAND');
-    const reason = COMMANDS[cmd]();
+    const reason = COMMANDS[cmd](msg);
     sendAck(id, cmd, !reason, reason);   // ack first, then state (protocol §2)
     if (!reason) { sendState(); schedulePeriodic(); }
   }
@@ -644,6 +650,7 @@ function createDashboard(maze) {
     'timer', 'timerDigits', 'timerNote', 'timerBar', 'timerFill',
     'statMoves', 'statHits', 'statTime', 'statPauses',
     'btnStart', 'btnPause', 'btnResume', 'btnReset', 'ctrlHint',
+    'btnTime', 'timeDialog', 'timeForm', 'timeClose', 'timeNow', 'timeMin', 'timeSec', 'timeMsg', 'timeCancel', 'timeConfirm',
     'resultBox', 'resultTitle', 'resultGrid', 'resSession', 'resPlayer', 'resTime', 'resMoves', 'resHits', 'saveStatus', 'saveText',
     'resetDialog', 'resetText', 'endDialog', 'endCard', 'endTitle', 'endText', 'endTime', 'endMoves', 'endHits', 'toast'
   ].forEach((id) => { ui[id] = $(id); });
@@ -662,6 +669,7 @@ function createDashboard(maze) {
   let snapshot = null;          // last finished game (gap G5)
   let facingLeft = false;
   let toastTimer = null;
+  let timeRequest = null;       // { id, seconds } of a SET_TIME waiting for its ack
 
   const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
   /** True when (x,y) is one step from `from` with no wall in between. */
@@ -780,17 +788,28 @@ function createDashboard(maze) {
     SYNC_REQUIRED: 'Waiting for the console to sync. Log the player in again after it syncs.',
     CONFIRM_REQUIRED: 'Confirm the reset to continue.',
     NO_PLAYER: 'Log a player in on the console before starting.',
+    INVALID_TIME: 'Choose a time from 00:30 to 60:00.',
     INVALID_STATE: 'That action is not available right now.',
     UNKNOWN_COMMAND: 'The console did not recognise the command.',
     BAD_JSON: 'The console could not read the message.',
     RESULTS_QUEUE_FULL: '5 finished games are still waiting for upload. Connect the console to the internet before starting a new game.'
   };
-  function onAck(a) { if (!a.ok) toast(ACK_TEXT[a.reason] || 'The console refused the command.', 'warn'); }
+  function onAck(a) {
+    const asked = timeRequest && a.id === timeRequest.id ? timeRequest : null;
+    if (asked) timeRequest = null;
+    if (asked && a.ok) toast(`Game time set to ${mmss(asked.seconds)}`);
+    else if (asked && a.reason === 'UNKNOWN_COMMAND') toast('This console needs its new software before the time can be changed.', 'warn');
+    else if (!a.ok) toast(ACK_TEXT[a.reason] || 'The console refused the command.', 'warn');
+  }
 
-  function sendCommand(cmd) {
+  function sendCommand(cmd, extra) {
     const id = nextId++;
     Perf.commandSent(id, cmd);
-    if (!link || !link.send({ type: 'command', cmd, id, ...(cmd === 'RESET' ? { confirm: true } : {}) })) toast('Not connected to the console.', 'warn');
+    if (!link || !link.send({ type: 'command', cmd, id, ...(cmd === 'RESET' ? { confirm: true } : {}), ...extra })) {
+      toast('Not connected to the console.', 'warn');
+      return null;
+    }
+    return id;
   }
 
   /* --- Small helpers --- */
@@ -811,7 +830,7 @@ function createDashboard(maze) {
     document.body.classList.toggle('offline', !connected);
     setText(ui.sessionId, (st && st.sessionId) || '—');
     renderConnections(); renderPlayer(); renderStatus(); renderMaze();
-    renderTimer(); renderStats(); renderControls(); renderResult();
+    renderTimer(); renderStats(); renderControls(); renderTime(); renderResult();
   }
 
   function setConn(row, val, status, text) { row.dataset.status = status; setText(val, text); }
@@ -1027,12 +1046,58 @@ function createDashboard(maze) {
     } else if (window.confirm('Reset the game? ' + text)) sendCommand('RESET');
   }
 
+  /* --- Time limit of the next game: optional, only while IDLE --- */
+  const canSetTime = () => connected && !awaitingState && !!st && st.state === 'IDLE';
+  /** Seconds typed in the panel, or null when they are not a time from TIME_MIN to TIME_MAX. */
+  function typedTime() {
+    const read = (input) => (/^\d{1,2}$/.test(input.value.trim()) ? Number(input.value) : NaN);
+    const min = read(ui.timeMin), sec = read(ui.timeSec), total = min * 60 + sec;
+    return sec < 60 && total >= CONFIG.TIME_MIN && total <= CONFIG.TIME_MAX ? total : null;
+  }
+  function renderTime() {
+    const ready = canSetTime();
+    ui.btnTime.disabled = !ready;
+    if (!ui.timeDialog.open) return;
+    const seconds = typedTime();
+    if (st) setText(ui.timeNow, mmss(st.timeLimit));
+    ui.timeConfirm.disabled = !ready || seconds === null;
+    setText(ui.timeConfirm, seconds === null ? 'Confirm' : `Confirm ${mmss(seconds)}`);
+    setText(ui.timeMsg, !connected ? 'Not connected to the console.'
+      : !ready ? 'The time can be changed only before a game starts.'
+        : seconds === null ? `Choose a time from ${mmss(CONFIG.TIME_MIN)} to ${mmss(CONFIG.TIME_MAX)}.` : '');
+  }
+  function openTime() {
+    if (!canSetTime()) return;
+    ui.timeMin.value = String(Math.floor(st.timeLimit / 60));
+    ui.timeSec.value = String(st.timeLimit % 60).padStart(2, '0');
+    if (typeof ui.timeDialog.showModal === 'function') ui.timeDialog.showModal();
+    else ui.timeDialog.setAttribute('open', '');
+    renderTime();
+    ui.timeMin.focus(); ui.timeMin.select();
+  }
+  function closeTime() {
+    if (typeof ui.timeDialog.close === 'function') ui.timeDialog.close();
+    else ui.timeDialog.removeAttribute('open');
+  }
+  function confirmTime(e) {
+    e.preventDefault();
+    const seconds = typedTime();
+    if (seconds === null || !canSetTime()) return;
+    closeTime();
+    const id = sendCommand('SET_TIME', { seconds });
+    if (id !== null) timeRequest = { id, seconds };
+  }
+
   /* --- Wire up --- */
   buildBoard();
   ui.btnStart.addEventListener('click', () => sendCommand('START'));
   ui.btnPause.addEventListener('click', () => sendCommand('PAUSE'));
   ui.btnResume.addEventListener('click', () => sendCommand('RESUME'));
   ui.btnReset.addEventListener('click', askReset);
+  ui.btnTime.addEventListener('click', openTime);
+  ui.timeForm.addEventListener('submit', confirmTime);
+  ui.timeForm.addEventListener('input', renderTime);
+  [ui.timeCancel, ui.timeClose].forEach((b) => b.addEventListener('click', closeTime));
   ui.resetDialog.addEventListener('close', () => { if (ui.resetDialog.returnValue === 'reset') sendCommand('RESET'); });
   ui.endDialog.addEventListener('close', () => ui.endCard.classList.remove('play'));
   render();

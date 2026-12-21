@@ -120,13 +120,16 @@ struct ConsoleState {
 
 /* ---------- Commands (protocol §2) ---------- */
 
-enum class WsCmd : uint8_t { START, PAUSE, RESUME, RESET };
+enum class WsCmd : uint8_t { START, PAUSE, RESUME, RESET, SET_TIME };
+#define WS_TIME_MIN_S 30       // SET_TIME: shortest and longest game
+#define WS_TIME_MAX_S 3600
 
 struct WsCommand {
   uint32_t clientId;   // which browser sent it (the ack goes back to it)
   int32_t id;          // the website's counter, echoed in the ack
   WsCmd cmd;
   int64_t rxUs = 0;    // DEBUG_MODE only: when the frame arrived (console clock, µs); never sent
+  uint16_t seconds = 0;   // SET_TIME only: time limit of the next game
 };
 
 inline const char *wsCmdName(WsCmd c) {
@@ -135,6 +138,7 @@ inline const char *wsCmdName(WsCmd c) {
     case WsCmd::PAUSE: return "PAUSE";
     case WsCmd::RESUME: return "RESUME";
     case WsCmd::RESET: return "RESET";
+    case WsCmd::SET_TIME: return "SET_TIME";
   }
   return "";
 }
@@ -142,6 +146,7 @@ inline const char *wsCmdName(WsCmd c) {
 /* Reasons for a refused command (pass to wsSendAck). */
 #define WS_INVALID_STATE "INVALID_STATE"
 #define WS_NO_PLAYER "NO_PLAYER"
+#define WS_INVALID_TIME "INVALID_TIME"
 
 /* ---------- internals (not for direct use) ---------- */
 namespace ws_link_detail {
@@ -151,6 +156,7 @@ inline bool parseCmd(const char *s, WsCmd &out) {
   if (!strcmp(s, "PAUSE")) { out = WsCmd::PAUSE; return true; }
   if (!strcmp(s, "RESUME")) { out = WsCmd::RESUME; return true; }
   if (!strcmp(s, "RESET")) { out = WsCmd::RESET; return true; }
+  if (!strcmp(s, "SET_TIME")) { out = WsCmd::SET_TIME; return true; }
   return false;
 }
 

@@ -104,12 +104,14 @@ inline void command(const char *key, JsonObjectConst e, const ConsoleState &s) {
   WsCmd cmd;
   if (!ws_link_detail::parseCmd(name, cmd)) { ackFor(key, by, name, id, "UNKNOWN_COMMAND"); return; }
   const bool idleOrEnded = s.state == GameState::IDLE || s.state == GameState::ENDED;
-  const bool resetIdle = cmd == WsCmd::RESET && grants::resetsIdle(by, role, idleOrEnded);
+  // Between games any facilitator may reset, or choose the next game's time.
+  const bool anyPlayer = (cmd == WsCmd::RESET && grants::resetsIdle(by, role, idleOrEnded)) ||
+    (cmd == WsCmd::SET_TIME && grants::resetsIdle(by, role, s.state == GameState::IDLE));
   const bool sameSession = !strcmp(e["session"] | "", s.sessionId);
   const bool syncOk = cmd != WsCmd::START ||
     (players::storageOk && !players::cache.conflict && e["revision"] == players::cache.dir.revision &&
      e["settingsVersion"] == players::settings.version);
-  if (id < 0 || !(resetIdle || grants::controls(by, role, e["scope"] | "", s.playerId)) || !sameSession ||
+  if (id < 0 || !(anyPlayer || grants::controls(by, role, e["scope"] | "", s.playerId)) || !sameSession ||
       (cmd == WsCmd::RESET && e["confirm"] != true) || !syncOk) {
     ackFor(key, by, name, id, !syncOk ? "SYNC_REQUIRED" : "ACCESS_DENIED");
     return;
@@ -120,6 +122,7 @@ inline void command(const char *key, JsonObjectConst e, const ConsoleState &s) {
   strlcpy(slots[slot].by, by, sizeof(slots[slot].by));
   WsCommand c{};
   c.clientId = CLOUD_FLAG | slot; c.id = id; c.cmd = cmd; c.rxUs = PERF_NOW();
+  c.seconds = e["seconds"] | (uint16_t)0;
   queue[queued++] = c;
 }
 

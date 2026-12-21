@@ -132,6 +132,10 @@ test('commands: confirmation, scope, facilitator reset of an idle or ended conso
   assert.equal(sent.at(-1).anyScope,true);
   state = {...state,state:'IDLE',playerId:''};
   await command(tutor,msg('RESET',{confirm:true}),7);                       // idle, nobody identified
+  await command(tutor,msg('SET_TIME',{seconds:420}),7);                     // the next game's time: same rule
+  assert.deepEqual([sent.at(-1).seconds,sent.at(-1).anyScope],[420,true]);
+  for (const seconds of [29,3601,90.5,'420',undefined])
+    await assert.rejects(command(tutor,msg('SET_TIME',{seconds}),7),{message:'INVALID_TIME'});
   state = {...state,state:'RUNNING',playerId:'P-BBBBBBBBBBBBBBBBBBBB'};
   await assert.rejects(command(tutor,msg('RESET',{confirm:true}),7),{status:403});   // someone else's running game
   await assert.rejects(command(tutor,msg('PAUSE'),7),{status:403});

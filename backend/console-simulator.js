@@ -140,10 +140,11 @@ class ConsoleSimulator {
   command(m) {
     const g = this.game, c = {id:m.id, route:m.route, cmd:m.cmd};
     const ack = reason => this.emitGame({type:'ack', id:c.id, route:c.route, cmd:c.cmd, ok:!reason, ...(reason ? {reason} : {})});
-    const resetIdle = m.cmd === 'RESET' && m.anyScope === true && ['IDLE','ENDED'].includes(g.state) &&
+    const anyPlayer = m.anyScope === true && ((m.cmd === 'RESET' && ['IDLE','ENDED'].includes(g.state)) ||
+      (m.cmd === 'SET_TIME' && g.state === 'IDLE')) &&
       !!m.actor && ['admin','facilitator'].includes(m.role);
     const d = this.directory() || {};
-    if (!m.route || !(Number.isSafeInteger(m.id) && m.id >= 0) || !(resetIdle || controls(m.actor,m.role,m.scope,g.playerId)) ||
+    if (!m.route || !(Number.isSafeInteger(m.id) && m.id >= 0) || !(anyPlayer || controls(m.actor,m.role,m.scope,g.playerId)) ||
         (m.session || '') !== (g.sessionId || '') || (m.cmd === 'RESET' && m.confirm !== true) ||
         (m.cmd === 'START' && (m.revision !== (d.revision || 0) || m.settingsVersion !== this.settingsVersion())))
       return ack('ACCESS_DENIED');
@@ -155,7 +156,12 @@ class ConsoleSimulator {
         break;
       case 'PAUSE': if (g.state !== 'RUNNING') return ack('INVALID_STATE'); g.state = 'PAUSED'; break;
       case 'RESUME': if (g.state !== 'PAUSED') return ack('INVALID_STATE'); g.state = 'WAIT_READY'; break;
-      case 'RESET': Object.assign(g,{state:'IDLE', playerId:null, playerName:null}); break;
+      case 'SET_TIME':
+        if (g.state !== 'IDLE') return ack('INVALID_STATE');
+        if (!(m.seconds >= 30 && m.seconds <= 3600)) return ack('INVALID_TIME');
+        g.timeLimit = g.timeLeft = m.seconds;
+        break;
+      case 'RESET': Object.assign(g,{state:'IDLE', playerId:null, playerName:null, timeLimit:300, timeLeft:300}); break;
     }
     ack(null);
     this.sendState();

@@ -118,6 +118,7 @@ uint32_t lastRfidPoll = 0, rfidArmedAt = 0;
 bool rfidArmed = false;                     // the PN532 is searching for a card
 uint8_t rfidFails = 0;                      // commands in a row the reader did not accept
 uint16_t pauses = 0;
+uint16_t chosenTime = 0;                    // SET_TIME: seconds for the next game, 0 = the player's usual time
 char lastEndedId[SESSION_ID_SIZE] = "";     // session ID of the last finished game (shown after RESET)
 GameResult lastEndedResult = GameResult::NONE;
 char lastUnknownCard[24] = "";
@@ -457,8 +458,14 @@ void handleCommand(const WsCommand &c) {
       if (game.state != GameState::PAUSED) { wsSendAck(c, WS_INVALID_STATE); return; }
       game.state = GameState::WAIT_READY;              // play continues only after CONFIRM
       break;
+    case WsCmd::SET_TIME:                              // optional, for the next game; RESET brings the usual time back
+      if (game.state != GameState::IDLE) { wsSendAck(c, WS_INVALID_STATE); return; }
+      if (c.seconds < WS_TIME_MIN_S || c.seconds > WS_TIME_MAX_S) { wsSendAck(c, WS_INVALID_TIME); return; }
+      chosenTime = game.timeLimit = game.timeLeft = c.seconds;
+      break;
     case WsCmd::RESET:
       game.state = GameState::IDLE;
+      chosenTime = 0;
       game.timeLimit=TIME_LIMIT;
       game.playerId[0] = 0; game.playerName[0] = 0;
       showLoginChoice();
@@ -539,14 +546,14 @@ void pressButton() {
 void clearIdentification() {
   if (!game.playerId[0]) return;
   game.playerId[0]=game.playerName[0]=0;
-  game.timeLeft=game.timeLimit=TIME_LIMIT;
+  game.timeLeft=game.timeLimit=chosenTime ? chosenTime : TIME_LIMIT;
   sendState();
 }
 /* The player of the next game, from a chip or from a password login. */
 void identifyPlayer(const players::Profile &p, bool manual) {
   identifiedVersion=players::generation;
   playerLevel=p.level;
-  game.timeLimit=game.timeLeft=players::settings.seconds[playerLevel-1];
+  game.timeLimit=game.timeLeft=chosenTime ? chosenTime : players::settings.seconds[playerLevel-1];
   strlcpy(game.playerId,p.id,sizeof(game.playerId));
   strlcpy(game.playerName,p.name,sizeof(game.playerName));
   lastUnknownCard[0] = 0;

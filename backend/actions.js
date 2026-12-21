@@ -78,19 +78,21 @@ function createActions({domain,security,box}) {
   // Reset of a console that is IDLE or ENDED does not touch a running game, so
   // any facilitator with the sessions permission may do it, whichever player
   // was identified (G14). Start, Pause and Resume stay scoped to assigned players.
-  function resetsAny(a,cmd,state) {
-    return cmd==='RESET' && ['IDLE','ENDED'].includes(state.state) &&
+  // The same holds for the next game's time (SET_TIME) while IDLE.
+  function betweenGames(a,cmd,state) {
+    return ((cmd==='RESET' && ['IDLE','ENDED'].includes(state.state)) || (cmd==='SET_TIME' && state.state==='IDLE')) &&
       (a.role==='admin' || (a.role==='facilitator' && a.permissions.includes('sessions')));
   }
   async function command(key,msg,route) {
     const a = await security.authorize(key);
     security.limit('command:'+a.uid,45);
     check(msg.type==='command' && Number.isSafeInteger(msg.id) && msg.id>=0 && msg.id<=2147483647 &&
-      ['START','RESET','PAUSE','RESUME'].includes(msg.cmd),400,'UNKNOWN_COMMAND');
+      ['START','RESET','PAUSE','RESUME','SET_TIME'].includes(msg.cmd),400,'UNKNOWN_COMMAND');
+    check(msg.cmd!=='SET_TIME' || (Number.isInteger(msg.seconds) && msg.seconds>=30 && msg.seconds<=3600),400,'INVALID_TIME');
     check(msg.cmd!=='RESET' || msg.confirm===true,400,'CONFIRM_REQUIRED');
     const state=box.current();
     check(state);
-    const anyScope = resetsAny(a,msg.cmd,state);
+    const anyScope = betweenGames(a,msg.cmd,state);
     const target=state.playerId || '';
     if (!(anyScope || may(a,'sessions',state.playerId))) {
       // Refused here, before the console: still part of the record (G6).
@@ -111,7 +113,7 @@ function createActions({domain,security,box}) {
     }
     await box.command({cmd:msg.cmd,id:msg.id,role:a.role,actor:a.uid,route,scope:target,
       session:state.sessionId||'',revision:state.revision,settingsVersion:state.settingsVersion,
-      confirm:msg.confirm===true,anyScope});
+      confirm:msg.confirm===true,anyScope,...(msg.cmd==='SET_TIME' ? {seconds:msg.seconds} : {})});
   }
   // The console's ack decides the final audit status of a command.
   async function commandResult(route,id,ok,reason) {

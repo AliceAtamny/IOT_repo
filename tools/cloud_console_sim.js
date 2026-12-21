@@ -67,9 +67,9 @@ class CloudConsoleSim {
     const g = this.game, d = this.dir();
     const ack = reason => this.reply(key, e.by, {type:'ack', cmd:e.cmd, id:e.id, ok:!reason, ...(reason ? {reason} : {})});
     const idleOrEnded = ['IDLE','ENDED'].includes(g.state);
-    const resetIdle = e.cmd === 'RESET' && idleOrEnded && !!e.by && ['admin','facilitator'].includes(e.role);
+    const anyPlayer = ((e.cmd === 'RESET' && idleOrEnded) || (e.cmd === 'SET_TIME' && g.state === 'IDLE')) && !!e.by && ['admin','facilitator'].includes(e.role);
     const syncOk = e.cmd !== 'START' || (e.revision === (d.revision || 0) && e.settingsVersion === this.settingsVersion());
-    if (!(Number.isSafeInteger(e.id) && e.id >= 0) || !(resetIdle || controls(e.by, e.role, e.scope || '', g.playerId)) ||
+    if (!(Number.isSafeInteger(e.id) && e.id >= 0) || !(anyPlayer || controls(e.by, e.role, e.scope || '', g.playerId)) ||
         (e.session || '') !== (g.sessionId || '') || (e.cmd === 'RESET' && e.confirm !== true) || !syncOk)
       return ack(!syncOk ? 'SYNC_REQUIRED' : 'ACCESS_DENIED');
     switch (e.cmd) {
@@ -80,7 +80,12 @@ class CloudConsoleSim {
         break;
       case 'PAUSE': if (g.state !== 'RUNNING') return ack('INVALID_STATE'); g.state = 'PAUSED'; break;
       case 'RESUME': if (g.state !== 'PAUSED') return ack('INVALID_STATE'); g.state = 'WAIT_READY'; break;
-      case 'RESET': Object.assign(g,{state:'IDLE', playerId:null, playerName:null}); break;
+      case 'SET_TIME':
+        if (g.state !== 'IDLE') return ack('INVALID_STATE');
+        if (!(e.seconds >= 30 && e.seconds <= 3600)) return ack('INVALID_TIME');
+        g.timeLimit = g.timeLeft = e.seconds;
+        break;
+      case 'RESET': Object.assign(g,{state:'IDLE', playerId:null, playerName:null, timeLimit:300, timeLeft:300}); break;
       default: return ack('UNKNOWN_COMMAND');
     }
     ack(null);

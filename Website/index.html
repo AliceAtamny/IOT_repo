@@ -219,6 +219,7 @@
         <p class="timer-digits mono" id="timerDigits">05:00</p>
         <p class="timer-note" id="timerNote">Waiting for the console</p>
         <div class="bar" id="timerBar" role="progressbar" aria-label="Time left" aria-valuemin="0" aria-valuemax="300" aria-valuenow="300"><div class="bar-fill" id="timerFill"></div></div>
+        <button class="btn btn-ghost btn-time" id="btnTime" type="button" aria-haspopup="dialog" title="Only before a game starts" disabled>Change time</button>
       </div>
     </section>
 
@@ -296,6 +297,25 @@
     <div class="modal-actions">
       <button class="btn btn-ghost" value="cancel" autofocus>Keep playing</button>
       <button class="btn btn-danger" value="reset">Yes, reset</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ===== Time limit of the next game (opened with "Change time" under the timer) ===== -->
+<dialog class="modal-dialog time-dialog" id="timeDialog" aria-labelledby="timeTitle">
+  <form method="dialog" class="modal" id="timeForm" novalidate>
+    <button class="modal-close" id="timeClose" type="button" aria-label="Close without changing the time">✕</button>
+    <h2 id="timeTitle">Change the game time</h2>
+    <p>Time now: <b class="mono" id="timeNow">05:00</b>. A new time counts for the next game only.</p>
+    <div class="time-fields">
+      <label>Minutes <input class="mono" id="timeMin" type="number" min="0" max="60" step="1" inputmode="numeric" autocomplete="off" aria-describedby="timeMsg"></label>
+      <span class="mono" aria-hidden="true">:</span>
+      <label>Seconds <input class="mono" id="timeSec" type="number" min="0" max="59" step="1" inputmode="numeric" autocomplete="off" aria-describedby="timeMsg"></label>
+    </div>
+    <p class="time-msg" id="timeMsg" role="status"></p>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="timeCancel" type="button">Cancel</button>
+      <button class="btn btn-start" id="timeConfirm" type="submit">Confirm</button>
     </div>
   </form>
 </dialog>
