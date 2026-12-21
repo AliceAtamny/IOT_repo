@@ -10,7 +10,7 @@ const PID = /^P-[A-F0-9]{20}$/;
 // Session IDs: "S-<install>-<counter>" (each console, and each flash erase, has
 // its own random install ID) or the original "S-<counter>". Never reused.
 const SID = /^S-(?:[0-9]{6}|[0-9A-F]{8}-[0-9]{6})$/;
-const GAME = { standard: 300, advanced: 240, expert: 180, version: 0 };
+const GAME = { standard: 600, advanced: 480, expert: 360, version: 0 };   // levels 1-3: Easy, Medium, Hard
 const ACCOUNT_OPS = ['userCreate', 'userSave', 'userDelete'];
 const PLAYER_OPS = ['create', 'save', 'delete', 'enable', 'disable', 'revoke'];
 const WRITES = [...ACCOUNT_OPS, ...PLAYER_OPS, 'settingsSave', 'historyDelete'];

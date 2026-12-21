@@ -12,7 +12,7 @@ function failure(e) {
 }
 // Offline events the console may report after reconnecting (offline_mode.h).
 const OFFLINE_KINDS=new Set(['code_ok','code_wrong','locked','command','wifi']);
-const OFFLINE_CMDS=new Set(['','START','PAUSE','RESUME','RESET','CONNECT']);
+const OFFLINE_CMDS=new Set(['','START','PAUSE','RESUME','RESET','CONNECT','LEVEL']);
 function send(ws,msg) {
   check(ws?.readyState===1 && ws.bufferedAmount<32768,503,'Disconnected');
   ws.send(JSON.stringify(msg));
@@ -83,8 +83,8 @@ function createBridge({security,domain,db}) {
       // RESET of an ended game would otherwise never be acknowledged.
       if (msg.type!=='ack' && !may(a,'sessions',scope)) {
         if (c.last || msg.type==='state') { c.last=null; send(c.ws,{type:'state',state:'IDLE',playerId:null,playerName:null,
-          sessionId:null,result:null,resultSaved:null,mazeSize:5,robotX:0,robotY:0,goalX:4,goalY:4,
-          moves:0,wallHits:0,timeLimit:300,timeLeft:300,tilt:'NONE',handConnected:false,firebaseConnected:false}); }
+          sessionId:null,result:null,resultSaved:null,level:1,mazeSize:7,maze:null,robotX:0,robotY:0,goalX:6,goalY:6,
+          moves:0,wallHits:0,timeLimit:600,timeLeft:600,tilt:'NONE',handConnected:false,firebaseConnected:false}); }
         return;
       }
       const {revision,settingsVersion,route,scope:ignored,cardId,...safe}=msg;

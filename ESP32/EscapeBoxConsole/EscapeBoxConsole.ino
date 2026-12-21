@@ -77,25 +77,13 @@ HandReceiver hand;
 const uint32_t RFID_I2C_HZ = 100000;        // pins: console_pins.h (NFC_SDA, NFC_SCL)
 const uint8_t RFID_I2C_ADDR = 0x24;
 
-uint8_t playerLevel = 1;
 uint32_t identifiedVersion = 0;
 
-/* The fixed maze. MUST be identical to CONFIG.MAZE in Website/script.js. */
-static const char *const MAZE_ART[] = {
-  "+---+---+---+---+---+",
-  "|       |           |",
-  "+   +---+   +---+   +",
-  "|           |       |",
-  "+   +---+---+   +---+",
-  "|   |       |       |",
-  "+   +   +   +---+   +",
-  "|   |   |   |   |   |",
-  "+   +   +   +   +   +",
-  "|       |       |   |",
-  "+---+---+---+---+---+",
-};
-const uint8_t N = 5;
-const uint16_t TIME_LIMIT = 300;
+/* The maze of the next or current game (maze.h). A new random, always
+ * solvable maze is made at start-up, for every difficulty change and on RESET.
+ * The `state` message carries it ("maze"), so the website draws the same one. */
+maze::Maze currentMaze;
+bool levelChosen = false;                   // the facilitator picked the level: a login keeps it
 const uint32_t TILT_HOLD_MS = 350;
 const uint32_t RFID_POLL_MS = 50;           // ask the reader "card found?" every 50 ms, only in IDLE
 const uint32_t RFID_REARM_MS = 2000;        // start the search again if nothing was found for 2 s
@@ -165,12 +153,32 @@ void perfOnWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t) {
 /* ---------- maze ---------- */
 bool wallAt(uint8_t x, uint8_t y, Tilt dir) {
   switch (dir) {
-    case Tilt::UP:    return MAZE_ART[2 * y][4 * x + 2] == '-';
-    case Tilt::DOWN:  return MAZE_ART[2 * y + 2][4 * x + 2] == '-';
-    case Tilt::LEFT:  return MAZE_ART[2 * y + 1][4 * x] == '|';
-    case Tilt::RIGHT: return MAZE_ART[2 * y + 1][4 * x + 4] == '|';
+    case Tilt::UP:    return currentMaze.wall(x, y, maze::UP);
+    case Tilt::DOWN:  return currentMaze.wall(x, y, maze::DOWN);
+    case Tilt::LEFT:  return currentMaze.wall(x, y, maze::LEFT);
+    case Tilt::RIGHT: return currentMaze.wall(x, y, maze::RIGHT);
     default: return true;
   }
+}
+
+/* Game time of a level: the administrator's game timers (gameSettings,
+ * defaults 10 / 8 / 6 minutes for Easy / Medium / Hard). */
+uint16_t levelSeconds(uint8_t level) {
+  return players::settings.seconds[maze::validLevel(level) ? level - 1 : 0];
+}
+
+/* A new random maze for `level` (only while no game is running). */
+void newMaze(uint8_t level) {
+  if (!maze::validLevel(level)) level = 1;
+  const uint8_t n = maze::sizeForLevel(level);
+  maze::generate(currentMaze, n, [] { return esp_random(); });
+  maze::encode(currentMaze, game.maze);
+  game.level = level;
+  game.mazeSize = n;
+  game.goalX = n - 1; game.goalY = n - 1;
+  game.timeLimit = game.timeLeft = levelSeconds(level);
+  Serial.printf("[GAME] level %u (%s): new %ux%u maze, %u s, shortest path %d moves\n", (unsigned)level,
+                maze::levelName(level), (unsigned)n, (unsigned)n, (unsigned)game.timeLimit, maze::shortestPath(currentMaze));
 }
 
 /* ---------- TFT (portrait 240 x 320; same game and maze as the website) ---------- */
@@ -182,7 +190,14 @@ bool wallAt(uint8_t x, uint8_t y, Tilt dir) {
 #define C_ACCENT   tft.color565(233,30,121)
 #define C_GOAL     tft.color565(167,243,208)
 #define C_WALL     tft.color565(110,48,88)
-const int TFT_W = 240, MAZE_CELL = 40, MAZE_X = 20, MAZE_Y = 80;
+const int TFT_W = 240, MAZE_AREA = 200, MAZE_TOP = 80;   // the maze fits in 200 x 200 under the panels
+int MAZE_CELL = 28, MAZE_X = 22, MAZE_Y = 82;            // set by mazeLayout() for the maze size
+/* 7x7 -> 28 px cells, 9x9 -> 22 px, 11x11 -> 18 px, centered. */
+void mazeLayout() {
+  MAZE_CELL = MAZE_AREA / game.mazeSize;
+  MAZE_X = (TFT_W - MAZE_CELL * game.mazeSize) / 2;
+  MAZE_Y = MAZE_TOP + (MAZE_AREA - MAZE_CELL * game.mazeSize) / 2;
+}
 
 void centered(const char *text, int y, uint8_t size, uint16_t color) {
   int16_t bx, by;
@@ -219,33 +234,36 @@ void drawStats() {
 }
 
 /* One maze cell: floor, reactor, robot and the cell's walls, from the SAME
- * MAZE_ART that wallAt() uses. Everything stays inside the cell, so a move
+ * maze that wallAt() uses. Everything stays inside the cell, so a move
  * redraws two cells and not the whole screen. */
 void drawCell(uint8_t x, uint8_t y) {
-  const int px = MAZE_X + x * MAZE_CELL, py = MAZE_Y + y * MAZE_CELL;
-  tft.fillRect(px, py, MAZE_CELL, MAZE_CELL, C_PATH);
-  if (x == game.goalX && y == game.goalY) {
-    tft.fillRoundRect(px + 7, py + 7, MAZE_CELL - 14, MAZE_CELL - 14, 4, C_GOAL);
-    tft.drawLine(px + 13, py + 30, px + 13, py + 10, C_WALL);
-    tft.fillTriangle(px + 13, py + 10, px + 31, py + 17, px + 13, py + 23, C_WALL);
+  const int c = MAZE_CELL, px = MAZE_X + x * c, py = MAZE_Y + y * c;
+  const int w = c >= 26 ? 3 : 2;                       // wall thickness
+  tft.fillRect(px, py, c, c, C_PATH);
+  if (x == game.goalX && y == game.goalY) {            // reactor with a flag, scaled to the cell
+    const int in = c * 7 / 40;
+    tft.fillRoundRect(px + in, py + in, c - 2 * in, c - 2 * in, 3, C_GOAL);
+    tft.drawLine(px + c * 13 / 40, py + c * 30 / 40, px + c * 13 / 40, py + c * 10 / 40, C_WALL);
+    tft.fillTriangle(px + c * 13 / 40, py + c * 10 / 40, px + c * 31 / 40, py + c * 17 / 40,
+                     px + c * 13 / 40, py + c * 23 / 40, C_WALL);
   }
-  if (x == game.robotX && y == game.robotY) {
-    const int cx = px + MAZE_CELL / 2, cy = py + MAZE_CELL / 2;
-    tft.fillCircle(cx, cy, 13, C_ACCENT);
-    tft.fillRoundRect(cx - 9, cy - 7, 18, 14, 3, ILI9341_WHITE);
-    tft.fillCircle(cx - 4, cy - 1, 2, C_BG);
-    tft.fillCircle(cx + 4, cy - 1, 2, C_BG);
-    tft.drawLine(cx, cy - 12, cx, cy - 16, C_ACCENT);
+  if (x == game.robotX && y == game.robotY) {          // robot, scaled to the cell
+    const int cx = px + c / 2, cy = py + c / 2, eye = c >= 26 ? 2 : 1;
+    tft.fillCircle(cx, cy, c * 13 / 40, C_ACCENT);
+    tft.fillRoundRect(cx - c * 9 / 40, cy - c * 7 / 40, c * 18 / 40, c * 14 / 40, 2, ILI9341_WHITE);
+    tft.fillCircle(cx - c / 10, cy - c / 40, eye, C_BG);
+    tft.fillCircle(cx + c / 10, cy - c / 40, eye, C_BG);
   }
-  tft.fillRect(px, py, 3, 3, C_WALL);                  // corner post
-  if (wallAt(x, y, Tilt::UP)) tft.fillRect(px, py, MAZE_CELL, 3, C_WALL);
-  if (wallAt(x, y, Tilt::LEFT)) tft.fillRect(px, py, 3, MAZE_CELL, C_WALL);
-  if (x == N - 1) tft.fillRect(px + MAZE_CELL - 3, py, 3, MAZE_CELL, C_WALL);   // outer walls
-  if (y == N - 1) tft.fillRect(px, py + MAZE_CELL - 3, MAZE_CELL, 3, C_WALL);
+  tft.fillRect(px, py, w, w, C_WALL);                  // corner post
+  if (wallAt(x, y, Tilt::UP)) tft.fillRect(px, py, c, w, C_WALL);
+  if (wallAt(x, y, Tilt::LEFT)) tft.fillRect(px, py, w, c, C_WALL);
+  if (x == game.mazeSize - 1) tft.fillRect(px + c - w, py, w, c, C_WALL);   // outer walls
+  if (y == game.mazeSize - 1) tft.fillRect(px, py + c - w, c, w, C_WALL);
 }
 
 void drawMaze() {
-  for (uint8_t y = 0; y < N; y++) for (uint8_t x = 0; x < N; x++) drawCell(x, y);
+  mazeLayout();
+  for (uint8_t y = 0; y < game.mazeSize; y++) for (uint8_t x = 0; x < game.mazeSize; x++) drawCell(x, y);
   shownX = game.robotX;
   shownY = game.robotY;
 }
@@ -289,6 +307,10 @@ void drawScreen() {
   centered("ESCAPE BOX", 9, 3, ILI9341_WHITE);
 
   if (game.state == GameState::IDLE) {
+    char lv[40];                                       // difficulty chosen on the website
+    snprintf(lv, sizeof(lv), "Level %u %s - %ux%u - %02u:%02u", (unsigned)game.level, maze::levelName(game.level),
+             (unsigned)game.mazeSize, (unsigned)game.mazeSize, game.timeLimit / 60, game.timeLimit % 60);
+    centered(lv, 44, 1, C_GOAL);
     if (game.playerId[0]) {
       tft.drawCircle(120, 94, 26, C_GOAL);
       tft.drawLine(106,94,117,105,C_GOAL);
@@ -404,6 +426,7 @@ void sendState() {
 uint32_t screenKey() {
   uint32_t k = (uint32_t)game.state | ((uint32_t)nfcOk << 3) | ((uint32_t)loginView << 8);
   if (game.state == GameState::ENDED) k |= ((uint32_t)game.result << 4) | ((uint32_t)game.resultSaved << 6);
+  if (game.state == GameState::IDLE) k = k * 31 + game.level * 4099u + game.timeLimit;
   for (const char *p = game.playerId; *p; p++) k = k * 31 + *p;
   for (const char *p = lastUnknownCard; *p; p++) k = k * 31 + *p;
   return k;
@@ -457,9 +480,18 @@ void handleCommand(const WsCommand &c) {
       if (game.state != GameState::PAUSED) { wsSendAck(c, WS_INVALID_STATE); return; }
       game.state = GameState::WAIT_READY;              // play continues only after CONFIRM
       break;
+    case WsCmd::LEVEL:                                 // difficulty of the next game: only before it starts
+      if (game.state != GameState::IDLE) { wsSendAck(c, WS_INVALID_STATE); return; }
+      if (!maze::validLevel(c.level)) { wsSendAck(c, "INVALID_LEVEL"); return; }
+      newMaze(c.level);
+      levelChosen = true;
+      resetLiveFields();
+      screenDirty = true;
+      break;
     case WsCmd::RESET:
       game.state = GameState::IDLE;
-      game.timeLimit=TIME_LIMIT;
+      newMaze(game.level);                             // same difficulty, a new maze
+      levelChosen = false;
       game.playerId[0] = 0; game.playerName[0] = 0;
       showLoginChoice();
       resetLiveFields();
@@ -498,7 +530,7 @@ void endGame(GameResult r) {
   rec.wallHits = game.wallHits;
   rec.pauses = pauses;
   rec.mazeSize = game.mazeSize;
-  rec.level = playerLevel;
+  rec.level = game.level;
   rec.endedAt = firebaseEpochMs();
   if (!resultsEnqueue(rec)) Serial.println("[GAME] WARNING: result not queued (see above)");
   Serial.printf("[GAME] %s ended: %s\n", game.sessionId, rec.success ? "SUCCESS" : "TIMEOUT");
@@ -539,14 +571,15 @@ void pressButton() {
 void clearIdentification() {
   if (!game.playerId[0]) return;
   game.playerId[0]=game.playerName[0]=0;
-  game.timeLeft=game.timeLimit=TIME_LIMIT;
+  game.timeLeft=game.timeLimit=levelSeconds(game.level);
   sendState();
 }
 /* The player of the next game, from a chip or from a password login. */
 void identifyPlayer(const players::Profile &p, bool manual) {
   identifiedVersion=players::generation;
-  playerLevel=p.level;
-  game.timeLimit=game.timeLeft=players::settings.seconds[playerLevel-1];
+  // The profile's difficulty is the default, unless the facilitator already chose one.
+  if (!levelChosen && maze::validLevel(p.level) && p.level != game.level) newMaze(p.level);
+  game.timeLimit=game.timeLeft=levelSeconds(game.level);
   strlcpy(game.playerId,p.id,sizeof(game.playerId));
   strlcpy(game.playerName,p.name,sizeof(game.playerName));
   lastUnknownCard[0] = 0;
@@ -785,9 +818,7 @@ void setup() {
   initNFC();
 
   prefs.begin("console", false);                       // the real session counter (§8)
-  game.timeLimit = TIME_LIMIT;
-  game.mazeSize = N;
-  game.goalX = N - 1; game.goalY = N - 1;
+  newMaze(1);                                          // Easy until the website picks a level
   game.handConnected = false;                          // set by the ESP-NOW link (hand.takeLinkChange)
   game.firebaseConnected = false;
   resetLiveFields();
@@ -861,6 +892,10 @@ void loop() {
   if (!gameActive) players::sync();
   if (game.state==GameState::IDLE && (identifiedVersion!=players::generation || players::scan.token))
     clearIdentification();
+  if (game.state==GameState::IDLE && game.timeLimit!=levelSeconds(game.level)) {   // admin changed the timers
+    game.timeLimit=game.timeLeft=levelSeconds(game.level);
+    sendState();
+  }
   WsCommand c;
   while (wsNextCommand(c, game)) handleCommand(c);
   while (Serial.available()) {                         // JSON lines = USB Wi-Fi update (device_setup.h)

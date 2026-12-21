@@ -59,7 +59,7 @@
           ".validate": "(newData.val() === 1 || newData.val() === 2 || newData.val() === 3) && (!data.exists() || newData.val() === data.val())"
         },
         "mazeSize": {
-          ".validate": "newData.val() === 5 && (!data.exists() || newData.val() === data.val())"
+          ".validate": "(newData.val() === 5 || newData.val() === 7 || newData.val() === 9 || newData.val() === 11) && (!data.exists() || newData.val() === data.val())"
         },
         "result": {
           ".validate": "(newData.val() === 'SUCCESS' || newData.val() === 'TIMEOUT') && (!data.exists() || newData.val() === data.val())"

@@ -326,6 +326,22 @@ main:focus { outline: none; }
 .btn-danger { background: linear-gradient(135deg, #ffb2a7, #ff7d6b); color: #2a0702; }
 .btn-ghost { background: rgba(255, 255, 255, .05); border-color: var(--line-strong); color: var(--text); }
 .hint { margin-top: 12px; font-size: 15px; color: var(--muted); }
+/* Difficulty picker (level 1-3), above the game buttons */
+.levels-title { font-size: 14px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+.levels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.level {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  min-height: 56px; padding: 8px 6px; border-radius: 12px; border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, .05); color: var(--text); cursor: pointer; font: inherit;
+  transition: border-color .2s, background .2s, opacity .2s;
+}
+.level b { font-size: 17px; }
+.level span { font-size: 13px; color: var(--muted); }
+.level[aria-pressed="true"] { border-color: var(--cyan); background: rgba(92, 211, 255, .12); color: var(--cyan); box-shadow: 0 0 16px rgba(92, 211, 255, .2); }
+.level:hover:not(:disabled) { background: rgba(92, 211, 255, .08); }
+.level:disabled { cursor: not-allowed; opacity: .5; }
+.level[aria-pressed="true"]:disabled { opacity: .85; }
+.level-note { margin: 8px 0 14px; }
 
 /* ---------- 10. Result ---------- */
 .result-title { font-size: 20px; font-weight: 700; }

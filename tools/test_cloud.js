@@ -232,3 +232,63 @@ test('dashboard page: signed-in facilitator sees the console state from Firebase
   await until(() => /Dana/.test(d.win.document.body.textContent));
   assert.match(d.win.document.body.textContent, /Dana/);
 });
+
+test('difficulty: facilitator picks level 1-3 before the game, maze and timer follow, locked while playing', async t => {
+  const w = world(t);
+  w.fb.write('playerDirectory', {revision:1, profiles:{'P-AAAAAAAAAAAAAAAAAAAA':{name:'Dana', active:true, difficulty:1}},
+    cards:{'04A1B2C3':'P-AAAAAAAAAAAAAAAAAAAA'}});
+  await w.fb.auth.signInWithEmailAndPassword(USERS.facuid.email, 'fac-pass');
+  const d = await open(t, w, 'index.html');
+  const btn = level => d.win.document.querySelector(`#levelPicker [data-level="${level}"]`);
+  const cells = () => d.$('floor').querySelectorAll('rect.cell').length;
+  await until(() => !btn(2).disabled);
+  assert.equal(btn(1).getAttribute('aria-pressed'), 'true');
+  assert.equal(cells(), 49);                                  // Easy: 7x7
+  for (const [level, n, time] of [[2, 9, '08:00'], [3, 11, '06:00'], [1, 7, '10:00']]) {
+    btn(level).click();
+    await until(() => btn(level).getAttribute('aria-pressed') === 'true' && cells() === n * n);
+    assert.equal(w.sim.game.level, level);
+    assert.equal(w.sim.game.mazeSize, n);
+    assert.equal(d.$('timerDigits').textContent, time);
+    assert.match(d.$('levelNote').textContent, new RegExp(`Level ${level}.*${n}×${n} maze, ${time}`));
+    // The board shows the console's own maze, wall for wall.
+    const walls = d.$('walls').getAttribute('d');
+    const expected = (w.sim.game.maze.match(/./g)).reduce((acc, ch, i) => {
+      const x = i % n, y = Math.floor(i / n), v = parseInt(ch, 16), c = 500 / n;
+      if (y > 0 && v & 1) acc += `M${x * c} ${y * c}h${c}`;
+      if (x > 0 && v & 8) acc += `M${x * c} ${y * c}v${c}`;
+      return acc;
+    }, 'M0 0H500V500H0Z');
+    assert.equal(walls, expected);
+  }
+  btn(3).click();
+  await until(() => w.sim.game.level === 3);
+  w.sim.tapCard('04A1B2C3');
+  await until(() => !d.$('btnStart').disabled);
+  d.$('btnStart').click();
+  await until(() => w.sim.game.state === 'RUNNING');
+  await until(() => btn(1).disabled && btn(2).disabled && btn(3).disabled);
+  assert.match(d.$('levelNote').textContent, /locked until Reset/);
+  // Even a direct LEVEL command (e.g. another tab) is refused during a game.
+  const msgs = [];
+  let opened = 0;
+  const link = d.cloud.consoleLink({onOpen: () => opened++, onClose: () => {}, onMessage: m => msgs.push(m)});
+  await until(() => opened);
+  await wait(40);
+  link.send({type:'command', cmd:'LEVEL', level:1, id:77});
+  const ack = await until(() => msgs.find(m => m.type === 'ack' && m.id === 77));
+  assert.equal(ack.ok, false);
+  assert.equal(ack.reason, 'INVALID_STATE');
+  assert.equal(w.sim.game.level, 3);
+  // The result keeps the level, and a reset gives a new maze of the same level.
+  const before = w.sim.game.maze;
+  w.sim.endGame('SUCCESS');
+  link.send({type:'command', cmd:'RESET', id:78, confirm:true});
+  await until(() => msgs.find(m => m.type === 'ack' && m.id === 78));
+  assert.equal(w.sim.game.level, 3);
+  assert.equal(w.sim.game.mazeSize, 11);
+  assert.notEqual(w.sim.game.maze, before);
+  const audit = Object.values(w.fb.get('audit'));
+  assert(audit.some(a => a.op === 'LEVEL' && a.status === 'applied' && a.uid === 'facuid'));
+  assert(audit.some(a => a.op === 'LEVEL' && a.status === 'denied' && a.reason === 'INVALID_STATE'));
+});

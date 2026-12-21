@@ -218,12 +218,19 @@
       <div class="timer" id="timer" data-tone="idle">
         <p class="timer-digits mono" id="timerDigits">05:00</p>
         <p class="timer-note" id="timerNote">Waiting for the console</p>
-        <div class="bar" id="timerBar" role="progressbar" aria-label="Time left" aria-valuemin="0" aria-valuemax="300" aria-valuenow="300"><div class="bar-fill" id="timerFill"></div></div>
+        <div class="bar" id="timerBar" role="progressbar" aria-label="Time left" aria-valuemin="0" aria-valuemax="600" aria-valuenow="600"><div class="bar-fill" id="timerFill"></div></div>
       </div>
     </section>
 
     <section class="panel p-controls" aria-labelledby="h-ctrl">
       <h2 class="ph" id="h-ctrl">Controls</h2>
+      <p class="levels-title" id="levelTitle">Difficulty</p>
+      <div class="levels" id="levelPicker" role="group" aria-labelledby="levelTitle" aria-describedby="levelNote">
+        <button class="level" type="button" data-level="1" aria-pressed="false" disabled><b>Easy</b><span>Level 1 · 7×7</span></button>
+        <button class="level" type="button" data-level="2" aria-pressed="false" disabled><b>Medium</b><span>Level 2 · 9×9</span></button>
+        <button class="level" type="button" data-level="3" aria-pressed="false" disabled><b>Hard</b><span>Level 3 · 11×11</span></button>
+      </div>
+      <p class="hint level-note" id="levelNote">Difficulty appears when the console is connected.</p>
       <div class="controls">
         <button class="btn btn-start" id="btnStart" type="button" disabled>
           <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>Start</button>

@@ -27,7 +27,7 @@
   const auth = fb.auth(), db = fb.database();
   const TIMESTAMP = fb.database.ServerValue.TIMESTAMP;
   const site = window.ESCAPE_SITE || {};
-  const GAME = { standard: 300, advanced: 240, expert: 180, version: 0 };
+  const GAME = { standard: 600, advanced: 480, expert: 360, version: 0 };   // levels 1-3: Easy, Medium, Hard
   const PID = /^P-[A-F0-9]{20}$/;
   const SID = /^S-(?:[0-9]{6}|[0-9A-F]{8}-[0-9]{6})$/;
 
@@ -404,6 +404,7 @@
         const entry = { kind: 'command', cmd: obj.cmd, id, scope: last.playerId || '', session: last.sessionId || '',
           revision: last.revision || 0, settingsVersion: last.settingsVersion || 0 };
         if (obj.confirm === true) entry.confirm = true;
+        if (obj.cmd === 'LEVEL') entry.level = obj.level;   // difficulty 1-3 of the next game
         inbox(entry).then(key => answer(key)).then(async ack => {
           await audit(obj.cmd, last.sessionId || 'console', ack.ok ? 'applied' : 'denied', { reason: ack.reason });
           handlers.onMessage({ type: 'ack', id, cmd: obj.cmd, ok: !!ack.ok, ...(ack.reason ? { reason: ack.reason } : {}) });

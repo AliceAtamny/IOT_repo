@@ -78,16 +78,20 @@ function createActions({domain,security,box}) {
   // Reset of a console that is IDLE or ENDED does not touch a running game, so
   // any facilitator with the sessions permission may do it, whichever player
   // was identified (G14). Start, Pause and Resume stay scoped to assigned players.
+  // The difficulty of the next game (LEVEL 1-3) is set before any player is
+  // scoped, so it needs the sessions permission but no assigned player. The
+  // console accepts it only while IDLE, so a running game never changes.
   function resetsAny(a,cmd,state) {
-    return cmd==='RESET' && ['IDLE','ENDED'].includes(state.state) &&
+    return ((cmd==='RESET' && ['IDLE','ENDED'].includes(state.state)) || cmd==='LEVEL') &&
       (a.role==='admin' || (a.role==='facilitator' && a.permissions.includes('sessions')));
   }
   async function command(key,msg,route) {
     const a = await security.authorize(key);
     security.limit('command:'+a.uid,45);
     check(msg.type==='command' && Number.isSafeInteger(msg.id) && msg.id>=0 && msg.id<=2147483647 &&
-      ['START','RESET','PAUSE','RESUME'].includes(msg.cmd),400,'UNKNOWN_COMMAND');
+      ['START','RESET','PAUSE','RESUME','LEVEL'].includes(msg.cmd),400,'UNKNOWN_COMMAND');
     check(msg.cmd!=='RESET' || msg.confirm===true,400,'CONFIRM_REQUIRED');
+    check(msg.cmd!=='LEVEL' || [1,2,3].includes(msg.level),400,'INVALID_LEVEL');
     const state=box.current();
     check(state);
     const anyScope = resetsAny(a,msg.cmd,state);
@@ -111,7 +115,7 @@ function createActions({domain,security,box}) {
     }
     await box.command({cmd:msg.cmd,id:msg.id,role:a.role,actor:a.uid,route,scope:target,
       session:state.sessionId||'',revision:state.revision,settingsVersion:state.settingsVersion,
-      confirm:msg.confirm===true,anyScope});
+      confirm:msg.confirm===true,anyScope,...(msg.cmd==='LEVEL' && {level:msg.level})});
   }
   // The console's ack decides the final audit status of a command.
   async function commandResult(route,id,ok,reason) {

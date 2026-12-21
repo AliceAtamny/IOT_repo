@@ -227,3 +227,30 @@ test('audit log pages through older entries',async t=>{
   assert.match($('entries').textContent,/login\.ok/);
   assert.equal($('olderAudit').hidden,true);
 });
+test('simulation: difficulty picker makes solvable 7x7, 9x9 and 11x11 mazes, locked during a game',async t=>{
+  const {window:w}=new JSDOM(page('index.html'),{url:'file:///index.html',runScripts:'outside-only',pretendToBeVisual:true});
+  t.after(()=>w.close());
+  w.eval(page('script.js')+'\nwindow.__Maze=Maze;');
+  const btn=l=>w.document.querySelector(`#levelPicker [data-level="${l}"]`);
+  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+  const until=async fn=>{for(let i=0;i<300;i++){if(fn())return true;await sleep(10);}return fn();};
+  assert(await until(()=>!btn(1).disabled));
+  // The Maze helpers: every generated maze is solvable, walls agree on both sides.
+  w.eval(`window.__check=(n)=>{const Maze=window.__Maze;const m=Maze.generate(n);let ok=!!Maze.shortestPath(m,{x:0,y:0},{x:n-1,y:n-1});
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){const c=m.cells[y][x];
+      if(x+1<n&&c.RIGHT!==m.cells[y][x+1].LEFT)ok=false;if(y+1<n&&c.DOWN!==m.cells[y+1][x].UP)ok=false;
+      if((x===0&&!c.LEFT)||(y===0&&!c.UP)||(x===n-1&&!c.RIGHT)||(y===n-1&&!c.DOWN))ok=false;}
+    return ok&&m.code.length===n*n;}`);
+  for(const n of [7,9,11]) for(let i=0;i<50;i++) assert.equal(w.__check(n),true);
+  for(const [l,n,time] of [[2,9,'08:00'],[3,11,'06:00']]){
+    btn(l).click();
+    assert(await until(()=>btn(l).getAttribute('aria-pressed')==='true'));
+    assert.equal(w.document.querySelectorAll('#floor rect.cell').length,n*n);
+    assert.equal(w.document.getElementById('timerDigits').textContent,time);
+  }
+  w.document.querySelector('[data-card]').click();
+  assert(await until(()=>!w.document.getElementById('btnStart').disabled));
+  w.document.getElementById('btnStart').click();
+  assert(await until(()=>btn(1).disabled&&btn(2).disabled&&btn(3).disabled));
+  assert.equal(btn(3).getAttribute('aria-pressed'),'true');
+});

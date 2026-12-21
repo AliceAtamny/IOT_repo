@@ -9,6 +9,7 @@
 // (see the end of this file).
 const WebSocket = require('ws');
 const {randomUUID} = require('node:crypto');
+const mazes = require('./maze');
 
 const GAME_STATES = new Set(['IDLE','RUNNING','PAUSED','WAIT_READY','ENDED']);
 
@@ -26,7 +27,7 @@ class ConsoleSimulator {
     this.pendingTouch = new Map(); this.offline = []; this.received = [];
     this.wifi = {ssid:'SimNet', connected:true, hotspot:false};
     this.game = {state:'IDLE', playerId:null, playerName:null, sessionId:null, result:null, resultSaved:null,
-      timeLimit:300, timeLeft:300, moves:0, wallHits:0};
+      timeLimit:600, timeLeft:600, moves:0, wallHits:0, ...mazes.forLevel(1)};
   }
   connect() {
     return new Promise((resolve,reject) => {
@@ -47,7 +48,7 @@ class ConsoleSimulator {
   send(msg) { if (process.env.DEBUG_E2E && msg.type !== 'state') console.log('SIM->',JSON.stringify(msg).slice(0,160)); if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(msg)); }
   stateMessage() {
     const d = this.directory() || {};
-    return {type:'state', ...this.game, mazeSize:5, robotX:0, robotY:0, goalX:4, goalY:4, tilt:'NONE',
+    return {type:'state', ...this.game, robotX:0, robotY:0, tilt:'NONE',
       handConnected:true, firebaseConnected:true, revision:d.revision || 0, settingsVersion:this.settingsVersion()};
   }
   sendState() { this.send(this.stateMessage()); }
@@ -142,8 +143,9 @@ class ConsoleSimulator {
     const ack = reason => this.emitGame({type:'ack', id:c.id, route:c.route, cmd:c.cmd, ok:!reason, ...(reason ? {reason} : {})});
     const resetIdle = m.cmd === 'RESET' && m.anyScope === true && ['IDLE','ENDED'].includes(g.state) &&
       !!m.actor && ['admin','facilitator'].includes(m.role);
+    const levelOk = m.cmd === 'LEVEL' && [1,2,3].includes(m.level) && !!m.actor && ['admin','facilitator'].includes(m.role);
     const d = this.directory() || {};
-    if (!m.route || !(Number.isSafeInteger(m.id) && m.id >= 0) || !(resetIdle || controls(m.actor,m.role,m.scope,g.playerId)) ||
+    if (!m.route || !(Number.isSafeInteger(m.id) && m.id >= 0) || !(resetIdle || levelOk || controls(m.actor,m.role,m.scope,g.playerId)) ||
         (m.session || '') !== (g.sessionId || '') || (m.cmd === 'RESET' && m.confirm !== true) ||
         (m.cmd === 'START' && (m.revision !== (d.revision || 0) || m.settingsVersion !== this.settingsVersion())))
       return ack('ACCESS_DENIED');
@@ -155,7 +157,11 @@ class ConsoleSimulator {
         break;
       case 'PAUSE': if (g.state !== 'RUNNING') return ack('INVALID_STATE'); g.state = 'PAUSED'; break;
       case 'RESUME': if (g.state !== 'PAUSED') return ack('INVALID_STATE'); g.state = 'WAIT_READY'; break;
-      case 'RESET': Object.assign(g,{state:'IDLE', playerId:null, playerName:null}); break;
+      case 'RESET': Object.assign(g,{state:'IDLE', playerId:null, playerName:null}, mazes.forLevel(g.level)); break;
+      case 'LEVEL':                                    // only before a game starts
+        if (g.state !== 'IDLE') return ack('INVALID_STATE');
+        Object.assign(g, mazes.forLevel(m.level), {timeLimit:mazes.DEFAULT_SECONDS[m.level - 1], timeLeft:mazes.DEFAULT_SECONDS[m.level - 1]});
+        break;
     }
     ack(null);
     this.sendState();

@@ -54,9 +54,9 @@
       <label class="field" id="profileLabel">Player<select id="profile"></select></label>
       <div class="columns">
         <label class="field">Name<input type="text" id="profileName" autocomplete="off" maxlength="18"></label>
-        <label class="field">Difficulty
-          <select id="difficulty"><option value="1">Standard</option>
-            <option value="2">Advanced</option><option value="3">Expert</option></select>
+        <label class="field">Default level
+          <select id="difficulty"><option value="1">1 · Easy (7×7)</option>
+            <option value="2">2 · Medium (9×9)</option><option value="3">3 · Hard (11×11)</option></select>
         </label>
       </div>
       <p class="note" id="cardState"></p>
@@ -142,12 +142,12 @@
 
     <section class="panel" id="game" aria-labelledby="gameTitle" hidden>
       <h2 id="gameTitle">Game settings</h2>
-      <p class="note">Use 30–3600 seconds per difficulty. Changes apply to new games after the console syncs.</p>
+      <p class="note">Game time of each level, in seconds (30–3600; defaults 600 / 480 / 360). The facilitator picks the level on the dashboard before each game. Changes apply to new games after the console syncs.</p>
       <form id="timers">
         <div class="columns">
-          <label class="field">Standard<input id="standard" type="number" min="30" max="3600" required></label>
-          <label class="field">Advanced<input id="advanced" type="number" min="30" max="3600" required></label>
-          <label class="field">Expert<input id="expert" type="number" min="30" max="3600" required></label>
+          <label class="field">Level 1 · Easy (7×7)<input id="standard" type="number" min="30" max="3600" required></label>
+          <label class="field">Level 2 · Medium (9×9)<input id="advanced" type="number" min="30" max="3600" required></label>
+          <label class="field">Level 3 · Hard (11×11)<input id="expert" type="number" min="30" max="3600" required></label>
         </div>
         <button class="btn btn-start">Save time limits</button>
       </form>

@@ -2,6 +2,7 @@
 // Simulated console for cloud mode (website on Firebase Hosting). It follows
 // ESP32/cloud_commands.h against a database handle with ref()/write()/get()
 // (tools/fake_firebase.js). For tests only: it is not the firmware.
+const mazes = require('../backend/maze');
 function controls(actor, role, scope, current) {
   if (!actor || typeof scope !== 'string' || scope !== (current || '')) return false;
   return role === 'admin' || (!!current && role === 'facilitator');
@@ -10,7 +11,7 @@ class CloudConsoleSim {
   constructor(fb, {uid = 'boxuid', clock = () => Date.now()} = {}) {
     Object.assign(this, {fb, uid, clock});
     this.game = {state:'IDLE', playerId:null, playerName:null, sessionId:null, result:null, resultSaved:null,
-      timeLimit:300, timeLeft:300, moves:0, wallHits:0, robotX:0, robotY:0};
+      timeLimit:600, timeLeft:600, moves:0, wallHits:0, robotX:0, robotY:0, ...mazes.forLevel(1)};
     this.scan = null; this.eventSeq = 0; this.lastEvent = null; this.counter = 0;
     this.wifi = {ssid:'SimNet', hotspot:false};
   }
@@ -18,7 +19,7 @@ class CloudConsoleSim {
   settingsVersion() { return (this.fb.get('gameSettings') || {}).version || 0; }
   publish() {
     const d = this.dir();
-    this.fb.write('console/state', {...this.game, mazeSize:5, goalX:4, goalY:4, tilt:'NONE', handConnected:true,
+    this.fb.write('console/state', {...this.game, tilt:'NONE', handConnected:true,
       firebaseConnected:true, revision:d.revision || 0, settingsVersion:this.settingsVersion(),
       updatedAt:{'.sv':'timestamp'}, ...(this.lastEvent ? {lastEvent:{seq:this.eventSeq, ...this.lastEvent}} : {})});
   }
@@ -68,8 +69,9 @@ class CloudConsoleSim {
     const ack = reason => this.reply(key, e.by, {type:'ack', cmd:e.cmd, id:e.id, ok:!reason, ...(reason ? {reason} : {})});
     const idleOrEnded = ['IDLE','ENDED'].includes(g.state);
     const resetIdle = e.cmd === 'RESET' && idleOrEnded && !!e.by && ['admin','facilitator'].includes(e.role);
+    const levelOk = e.cmd === 'LEVEL' && [1,2,3].includes(e.level) && !!e.by && ['admin','facilitator'].includes(e.role);
     const syncOk = e.cmd !== 'START' || (e.revision === (d.revision || 0) && e.settingsVersion === this.settingsVersion());
-    if (!(Number.isSafeInteger(e.id) && e.id >= 0) || !(resetIdle || controls(e.by, e.role, e.scope || '', g.playerId)) ||
+    if (!(Number.isSafeInteger(e.id) && e.id >= 0) || !(resetIdle || levelOk || controls(e.by, e.role, e.scope || '', g.playerId)) ||
         (e.session || '') !== (g.sessionId || '') || (e.cmd === 'RESET' && e.confirm !== true) || !syncOk)
       return ack(!syncOk ? 'SYNC_REQUIRED' : 'ACCESS_DENIED');
     switch (e.cmd) {
@@ -80,7 +82,11 @@ class CloudConsoleSim {
         break;
       case 'PAUSE': if (g.state !== 'RUNNING') return ack('INVALID_STATE'); g.state = 'PAUSED'; break;
       case 'RESUME': if (g.state !== 'PAUSED') return ack('INVALID_STATE'); g.state = 'WAIT_READY'; break;
-      case 'RESET': Object.assign(g,{state:'IDLE', playerId:null, playerName:null}); break;
+      case 'RESET': Object.assign(g,{state:'IDLE', playerId:null, playerName:null}, mazes.forLevel(g.level)); break;
+      case 'LEVEL':                                    // grants::setsLevel + IDLE only (EscapeBoxConsole.ino)
+        if (g.state !== 'IDLE') return ack('INVALID_STATE');
+        Object.assign(g, mazes.forLevel(e.level), {timeLimit:mazes.DEFAULT_SECONDS[e.level - 1], timeLeft:mazes.DEFAULT_SECONDS[e.level - 1]});
+        break;
       default: return ack('UNKNOWN_COMMAND');
     }
     ack(null);

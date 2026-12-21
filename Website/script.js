@@ -20,8 +20,8 @@
  * CONFIG.SIMULATION picks one from the page address (see CONFIG).
  *
  * PROTOCOL GAPS (protocol not changed; to agree with the team):
- *   G1. The maze layout is not sent. The website keeps its own copy
- *       (CONFIG.MAZE), which must match the console's fixed maze exactly.
+ *   G1. Closed: the console sends its random maze (`maze`, `level`) in every
+ *       `state`, so the website always draws the console's maze.
  *   G2. There is no movement history. The website builds it from successive
  *       robotX/robotY values, so it is lost on a page reload, and moves made
  *       while the link was down are missed. The website detects this (`moves`
@@ -63,26 +63,18 @@ const CONFIG = {
   RECONNECT_MS: 3000,        // protocol §6: retry every 3 s
   OPEN_TIMEOUT_MS: 5000,     // give up on a connection attempt that hangs
   STALE_MS: 6000,            // no message for 3 keep-alives (§6 d: every 2 s) → link is dead
-  TIME_LIMIT: 300,           // shown before the first `state`; the console's timeLimit wins
+  TIME_LIMIT: 600,           // shown before the first `state`; the console's timeLimit wins
   START: { x: 0, y: 0 },     // protocol §4: robot starts at (0,0)
 
-  /* The fixed 5×5 maze. Edit it like a drawing:
-   *   "+---+" is a wall on the top or bottom of a cell, "|" is a wall on its side,
-   *   spaces are open passages. Keep 2*size+1 lines of 4*size+1 characters.
-   *   Must match the console's maze (gap G1). The reactor is the bottom-right cell. */
-  MAZE: [
-    '+---+---+---+---+---+',
-    '|       |           |',
-    '+   +---+   +---+   +',
-    '|           |       |',
-    '+   +---+---+   +---+',
-    '|   |       |       |',
-    '+   +   +   +---+   +',
-    '|   |   |   |   |   |',
-    '+   +   +   +   +   +',
-    '|       |       |   |',
-    '+---+---+---+---+---+'
-  ],
+  /* Difficulty levels (protocol: LEVEL command, `level` and `maze` in state).
+   * MUST match ESP32/maze.h. The console makes a new random maze for every
+   * level change and RESET, and sends it to the website. `seconds` are only the
+   * defaults: the administrator's game timers (gameSettings) decide. */
+  LEVELS: {
+    1: { name: 'Easy', size: 7, seconds: 600 },
+    2: { name: 'Medium', size: 9, seconds: 480 },
+    3: { name: 'Hard', size: 11, seconds: 360 }
+  },
 
   SIM: {                      // used only by the simulator
     STATE_RUNNING_MS: 500,    // protocol §6(c)
@@ -105,27 +97,51 @@ const mmss = (s) => {
 
 /* ---------- 2. Maze ---------- */
 const Maze = {
-  /** Parse CONFIG.MAZE into { size, cells[y][x] = { UP, DOWN, LEFT, RIGHT } } (true = wall). */
-  parse(lines) {
-    const size = (lines.length - 1) / 2;
-    if (!Number.isInteger(size) || size < 2 || lines.some((l) => l.length !== 4 * size + 1)) {
-      throw new Error('CONFIG.MAZE: use 2*size+1 lines of 4*size+1 characters');
-    }
+  /** Walls of one cell, as in ESP32/maze.h: one hex digit per cell, row by row. */
+  BITS: { UP: 1, RIGHT: 2, DOWN: 4, LEFT: 8 },
+
+  /** Decode the console's `maze` text into { size, code, cells[y][x] = { UP, DOWN, LEFT, RIGHT } } (true = wall). */
+  decode(code, size) {
+    if (!Number.isInteger(size) || size < 2 || size > 11 || typeof code !== 'string' ||
+      code.length !== size * size || !/^[0-9A-F]+$/i.test(code)) return null;
     const cells = [];
     for (let y = 0; y < size; y++) {
       const row = [];
-      const mid = lines[2 * y + 1];
       for (let x = 0; x < size; x++) {
-        row.push({
-          UP: lines[2 * y].substr(4 * x + 1, 3) === '---',
-          DOWN: lines[2 * y + 2].substr(4 * x + 1, 3) === '---',
-          LEFT: mid[4 * x] === '|',
-          RIGHT: mid[4 * x + 4] === '|'
-        });
+        const v = parseInt(code[y * size + x], 16);
+        row.push({ UP: !!(v & 1), RIGHT: !!(v & 2), DOWN: !!(v & 4), LEFT: !!(v & 8) });
       }
       cells.push(row);
     }
-    return { size, cells };
+    return { size, code: code.toUpperCase(), cells };
+  },
+
+  /** A new random maze (depth-first search, always solvable), same algorithm as the console. */
+  generate(size) {
+    const B = Maze.BITS, cells = new Array(size * size).fill(15), seen = new Array(size * size).fill(false);
+    const stack = [0];
+    seen[0] = true;
+    while (stack.length) {
+      const cur = stack[stack.length - 1], x = cur % size, y = Math.floor(cur / size), next = [];
+      if (y > 0 && !seen[cur - size]) next.push([cur - size, B.UP, B.DOWN]);
+      if (x + 1 < size && !seen[cur + 1]) next.push([cur + 1, B.RIGHT, B.LEFT]);
+      if (y + 1 < size && !seen[cur + size]) next.push([cur + size, B.DOWN, B.UP]);
+      if (x > 0 && !seen[cur - 1]) next.push([cur - 1, B.LEFT, B.RIGHT]);
+      if (!next.length) { stack.pop(); continue; }
+      const [to, side, opposite] = next[Math.floor(Math.random() * next.length)];
+      cells[cur] &= ~side; cells[to] &= ~opposite; seen[to] = true;
+      stack.push(to);
+    }
+    return Maze.decode(cells.map((c) => c.toString(16).toUpperCase()).join(''), size);
+  },
+
+  /** An open board of `size` (outer walls only): drawn until the console sends its maze. */
+  empty(size) {
+    const last = size - 1, code = [];
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      code.push(((y === 0 ? 1 : 0) | (x === last ? 2 : 0) | (y === last ? 4 : 0) | (x === 0 ? 8 : 0)).toString(16));
+    }
+    return Maze.decode(code.join('').toUpperCase(), size);
   },
 
   /** True when the robot can move from (x,y) in `dir` (no wall, stays inside). */
@@ -161,13 +177,14 @@ const Maze = {
  * Behaves like the ESP32 firmware described in protocol v1.1: state machine,
  * timer, RFID, ESP-NOW hand module, Firebase upload queue. It talks only in
  * JSON text, exactly like a WebSocket, so the dashboard cannot tell the difference. */
-function createSimulatedConsole(maze) {
+function createSimulatedConsole() {
   const S = CONFIG.SIM;
-  const T = CONFIG.TIME_LIMIT;
+  const T = CONFIG.LEVELS[1].seconds;
+  let maze = Maze.generate(CONFIG.LEVELS[1].size);
   const goal = { x: maze.size - 1, y: maze.size - 1 };
   const st = {
     state: 'IDLE', playerId: null, playerName: null, sessionId: null,
-    timeLeft: T, timeLimit: T, mazeSize: maze.size,
+    timeLeft: T, timeLimit: T, level: 1, mazeSize: maze.size, maze: maze.code,
     robotX: CONFIG.START.x, robotY: CONFIG.START.y, goalX: goal.x, goalY: goal.y,
     moves: 0, wallHits: 0, tilt: 'NONE',
     handConnected: true, firebaseConnected: true, result: null, resultSaved: null
@@ -225,8 +242,22 @@ function createSimulatedConsole(maze) {
     if (st.timeLeft === 0) endGame('TIMEOUT');
   }, 1000);
 
+  /* A new maze for `level` (like newMaze() in the firmware). */
+  function newMaze(level) {
+    const L = CONFIG.LEVELS[level];
+    maze = Maze.generate(L.size);
+    goal.x = goal.y = L.size - 1;
+    Object.assign(st, { level, mazeSize: L.size, maze: maze.code, goalX: goal.x, goalY: goal.y,
+      timeLimit: L.seconds, timeLeft: L.seconds, robotX: CONFIG.START.x, robotY: CONFIG.START.y });
+  }
+
   /* Website → console commands (protocol §2). Return a reason string to refuse. */
   const COMMANDS = {
+    LEVEL(msg) {                        // difficulty of the next game: only before it starts
+      if (st.state !== 'IDLE') return 'INVALID_STATE';
+      if (!CONFIG.LEVELS[msg.level]) return 'INVALID_LEVEL';
+      newMaze(msg.level);
+    },
     START() {
       if (st.state !== 'IDLE') return 'INVALID_STATE';
       if (!st.playerId) return 'NO_PLAYER';
@@ -248,6 +279,7 @@ function createSimulatedConsole(maze) {
     },
     RESET() {                            // allowed in any state; upload queue untouched
       stopAutopilot();
+      newMaze(st.level);                 // same level, a new maze
       Object.assign(st, {
         state: 'IDLE', playerId: null, playerName: null, timeLeft: st.timeLimit,
         robotX: CONFIG.START.x, robotY: CONFIG.START.y, moves: 0, wallHits: 0, tilt: 'NONE',
@@ -263,8 +295,8 @@ function createSimulatedConsole(maze) {
     try { msg = JSON.parse(text); } catch (e) { return sendAck(-1, '', false, 'BAD_JSON'); }
     const id = msg && Number.isInteger(msg.id) ? msg.id : -1;
     const cmd = msg && typeof msg.cmd === 'string' ? msg.cmd : '';
-    if (!msg || msg.type !== 'command' || !COMMANDS[cmd]) return sendAck(id, cmd, false, 'UNKNOWN_COMMAND');
-    const reason = COMMANDS[cmd]();
+    if (!msg || msg.type !== 'command' || !Object.prototype.hasOwnProperty.call(COMMANDS, cmd)) return sendAck(id, cmd, false, 'UNKNOWN_COMMAND');
+    const reason = COMMANDS[cmd](msg);
     sendAck(id, cmd, !reason, reason);   // ack first, then state (protocol §2)
     if (!reason) { sendState(); schedulePeriodic(); }
   }
@@ -278,7 +310,7 @@ function createSimulatedConsole(maze) {
     // define a bounded overflow policy (see the note at uploadQueue above).
     uploadQueue.push({                   // Firebase record, protocol §8
       sessionId: st.sessionId, playerId: st.playerId, playerName: st.playerName,
-      puzzle: 'maze', mode: 'movement', level: 1, mazeSize: st.mazeSize, result,
+      puzzle: 'maze', mode: 'movement', level: st.level, mazeSize: st.mazeSize, result,
       durationSec: activeSec, moves: st.moves, wallHits: st.wallHits, pauses, endedAt: Date.now()
     });
     lastEnded = { sessionId: st.sessionId, result, resultSaved: false };
@@ -632,7 +664,7 @@ const Perf = (() => {
 })();
 
 /* ---------- 5. Dashboard (UI) ---------- */
-function createDashboard(maze) {
+function createDashboard() {
   const $ = (id) => document.getElementById(id);
   const ui = {};
   [
@@ -643,12 +675,14 @@ function createDashboard(maze) {
     'mazeCoords', 'tiltText', 'historyList', 'historyNote',
     'timer', 'timerDigits', 'timerNote', 'timerBar', 'timerFill',
     'statMoves', 'statHits', 'statTime', 'statPauses',
-    'btnStart', 'btnPause', 'btnResume', 'btnReset', 'ctrlHint',
+    'btnStart', 'btnPause', 'btnResume', 'btnReset', 'ctrlHint', 'levelNote',
     'resultBox', 'resultTitle', 'resultGrid', 'resSession', 'resPlayer', 'resTime', 'resMoves', 'resHits', 'saveStatus', 'saveText',
     'resetDialog', 'resetText', 'endDialog', 'endCard', 'endTitle', 'endText', 'endTime', 'endMoves', 'endHits', 'toast'
   ].forEach((id) => { ui[id] = $(id); });
   const dpadCells = document.querySelectorAll('#dpad [data-dir]');
-  const CELL = 500 / maze.size;                        // board drawing units per cell
+  const levelBtns = document.querySelectorAll('#levelPicker [data-level]');
+  let maze = Maze.empty(CONFIG.LEVELS[1].size);       // the console's maze arrives with its first `state`
+  let CELL = 500 / maze.size;                          // board drawing units per cell
 
   let link = null;
   let st = null;                // last `state` from the console
@@ -669,8 +703,9 @@ function createDashboard(maze) {
     from.x + DIRS[d][0] === x && from.y + DIRS[d][1] === y && Maze.canMove(maze, from.x, from.y, d));
   const nameOf = () => (st && st.playerName) || 'the player';
 
-  /* --- Board drawing (from CONFIG.MAZE, done once) --- */
+  /* --- Board drawing (again whenever the console sends a new maze) --- */
   function buildBoard() {
+    CELL = 500 / maze.size;
     let floor = '';
     for (let y = 0; y < maze.size; y++) {
       for (let x = 0; x < maze.size; x++) {
@@ -679,7 +714,8 @@ function createDashboard(maze) {
     }
     const sx = CONFIG.START.x * CELL, sy = CONFIG.START.y * CELL;
     floor += `<rect class="start-pad" x="${sx + 10}" y="${sy + 10}" width="${CELL - 20}" height="${CELL - 20}" rx="12"/>`;
-    floor += `<text class="start-label" x="${sx + CELL / 2}" y="${sy + 27}" text-anchor="middle">START</text>`;
+    const label = Math.min(14, CELL * 0.2);              // smaller on 9x9 and 11x11 boards
+    floor += `<text class="start-label" x="${sx + CELL / 2}" y="${sy + CELL * 0.5 + label * 0.35}" text-anchor="middle" style="font-size:${label.toFixed(1)}px;letter-spacing:${CELL < 60 ? 0 : '.12em'}">START</text>`;
     ui.floor.innerHTML = floor;
 
     let d = 'M0 0H500V500H0Z';                          // outer wall
@@ -704,9 +740,24 @@ function createDashboard(maze) {
   }
 
   function onState(next) {
+    // The console's maze (level 1-3: 7x7, 9x9, 11x11). A new one is drawn at once.
+    let board = maze;
+    if (typeof next.maze === 'string' && next.maze !== maze.code) {
+      const decoded = Maze.decode(next.maze, next.mazeSize);
+      if (!decoded) return;
+      board = decoded;
+    } else if (!next.maze && Number.isInteger(next.mazeSize) && next.mazeSize !== maze.size) {
+      board = Maze.empty(next.mazeSize);                // e.g. the placeholder state of a gateway
+      if (!board) return;
+    }
     // Trail coordinates are interpolated into SVG and the history list.
     if (![next.robotX, next.robotY, next.goalX, next.goalY].every(n =>
-      Number.isInteger(n) && n >= 0 && n < maze.size)) return;
+      Number.isInteger(n) && n >= 0 && n < board.size)) return;
+    if (board !== maze) {
+      maze = board;
+      buildBoard();
+      history = []; historyGaps = false;               // a new maze means a new board
+    }
     const prev = st;
     st = next; awaitingState = false;
 
@@ -781,16 +832,17 @@ function createDashboard(maze) {
     CONFIRM_REQUIRED: 'Confirm the reset to continue.',
     NO_PLAYER: 'Log a player in on the console before starting.',
     INVALID_STATE: 'That action is not available right now.',
+    INVALID_LEVEL: 'Choose level 1, 2 or 3.',
     UNKNOWN_COMMAND: 'The console did not recognise the command.',
     BAD_JSON: 'The console could not read the message.',
     RESULTS_QUEUE_FULL: '5 finished games are still waiting for upload. Connect the console to the internet before starting a new game.'
   };
   function onAck(a) { if (!a.ok) toast(ACK_TEXT[a.reason] || 'The console refused the command.', 'warn'); }
 
-  function sendCommand(cmd) {
+  function sendCommand(cmd, extra) {
     const id = nextId++;
     Perf.commandSent(id, cmd);
-    if (!link || !link.send({ type: 'command', cmd, id, ...(cmd === 'RESET' ? { confirm: true } : {}) })) toast('Not connected to the console.', 'warn');
+    if (!link || !link.send({ type: 'command', cmd, id, ...(cmd === 'RESET' ? { confirm: true } : {}), ...extra })) toast('Not connected to the console.', 'warn');
   }
 
   /* --- Small helpers --- */
@@ -921,7 +973,7 @@ function createDashboard(maze) {
     const left = st ? st.timeLeft : limit;
     let tone = 'idle', note = 'Waiting for the console';
     if (st) {
-      if (st.state === 'IDLE') note = `Ready · ${mmss(limit)} per game`;
+      if (st.state === 'IDLE') note = `Ready · ${mmss(limit)} per game` + (CONFIG.LEVELS[st.level] ? ` · ${CONFIG.LEVELS[st.level].name}` : '');
       else if (st.state === 'ENDED') { tone = 'ended'; note = st.result === 'SUCCESS' ? `Finished with ${mmss(left)} to spare` : 'Time ran out'; }
       else if (st.state === 'PAUSED' || st.state === 'WAIT_READY') { tone = 'frozen'; note = 'Timer frozen'; }
       else if (left <= 30) { tone = 'low'; note = 'Less than 30 seconds left'; }
@@ -952,6 +1004,17 @@ function createDashboard(maze) {
     btns.pause.disabled = !(ready && st.state === 'RUNNING');
     btns.resume.disabled = !(ready && st.state === 'PAUSED');
     btns.reset.disabled = !ready;
+    // Difficulty: chosen before the game, locked from Start until Reset.
+    const level = st && CONFIG.LEVELS[st.level] ? st.level : 0;
+    const canPick = ready && st.state === 'IDLE';
+    levelBtns.forEach((b) => {
+      b.disabled = !canPick;
+      b.setAttribute('aria-pressed', String(Number(b.dataset.level) === level));
+    });
+    const L = CONFIG.LEVELS[level];
+    setText(ui.levelNote, !L ? 'Difficulty appears when the console is connected.'
+      : `Level ${level} · ${L.name}: ${st.mazeSize}×${st.mazeSize} maze, ${mmss(st.timeLimit)}` +
+        (canPick ? '' : ' · locked until Reset'));
     // Keep keyboard focus on a useful control when the pressed one switches off
     if (focusedWasEnabled && focusedWasEnabled.disabled) {
       const next = [btns.pause, btns.resume, btns.start, btns.reset].find((b) => !b.disabled);
@@ -1033,6 +1096,11 @@ function createDashboard(maze) {
   ui.btnPause.addEventListener('click', () => sendCommand('PAUSE'));
   ui.btnResume.addEventListener('click', () => sendCommand('RESUME'));
   ui.btnReset.addEventListener('click', askReset);
+  levelBtns.forEach((b) => b.addEventListener('click', () => {
+    const level = Number(b.dataset.level);
+    if (!st || st.state !== 'IDLE' || st.level === level) return;
+    sendCommand('LEVEL', { level });
+  }));
   ui.resetDialog.addEventListener('close', () => { if (ui.resetDialog.returnValue === 'reset') sendCommand('RESET'); });
   ui.endDialog.addEventListener('close', () => ui.endCard.classList.remove('play'));
   render();
@@ -1155,12 +1223,8 @@ function drawStars() {
     } catch { return location.replace('settings.html'); }
   }
   drawStars();
-  const maze = Maze.parse(CONFIG.MAZE);
-  if (!Maze.shortestPath(maze, CONFIG.START, { x: maze.size - 1, y: maze.size - 1 })) {
-    console.error('CONFIG.MAZE: no path from the start to the reactor. Check the drawing.');
-  }
-  const sim = CONFIG.SIMULATION ? createSimulatedConsole(maze) : null;
-  const dashboard = createDashboard(maze);
+  const sim = CONFIG.SIMULATION ? createSimulatedConsole() : null;
+  const dashboard = createDashboard();
   const link = createConsoleLink(
     { onOpen: dashboard.onOpen, onClose: dashboard.onClose, onMessage: dashboard.onMessage }, sim);
   dashboard.attach(link);
