@@ -7,7 +7,8 @@
  * pages to Firebase directly. No laptop or gateway is needed: the site works
  * whenever the console is online.
  *
- *   Facilitator  one shared account: run games, watch, game history.
+ *   Facilitator  one shared account: run games, watch, game history, and add
+ *                the player of an unregistered chip tapped on the console.
  *   Admin        its own account, opened with the Admin button and the admin
  *                password; stays signed in on this browser until Sign out.
  *
@@ -184,6 +185,69 @@
     return { captured: !!s.card, duplicate: !!s.duplicate, card: s.card || '' };
   }
 
+  /* ---------- an unregistered chip tapped on the console: facilitator or admin adds its player ---------- */
+  const NEW_CHIP_MS = 300000;                         // as in the rules and ESP32/player_admin.h
+  let clockOffset = 0;
+  db.ref('.info/serverTimeOffset').on('value', s => { clockOffset = s.val() || 0; });
+  const isNewChip = s => !!s && s.unknown === true && !!s.card && s.at > Date.now() + clockOffset - NEW_CHIP_MS;
+  /** Calls back with {card, at} for a chip that can be registered now, or null. */
+  function watchNewChip(onChange) {
+    let latest = 0, timer;
+    db.ref('console/scan').on('value', async snap => {
+      const s = snap.val(), mine = ++latest;
+      clearTimeout(timer);
+      if (!isNewChip(s)) return onChange(null);
+      // The console may not have the newest player list yet.
+      const owner = await read('playerDirectory/cards/' + s.card).catch(() => null);
+      if (mine !== latest) return;
+      if (owner) return onChange(null);
+      timer = setTimeout(() => onChange(null), s.at + NEW_CHIP_MS - Date.now() - clockOffset);
+      onChange({ card: s.card, at: s.at });
+    }, () => onChange(null));
+  }
+  /* The password itself is never stored: only a salted PBKDF2-SHA256 hash, which
+   * only the console may read (ESP32/player_password.h checks it the same way). */
+  async function passwordRecord(password) {
+    const salt = crypto.getRandomValues(new Uint8Array(16)), rounds = 10000;
+    const toHex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+    const key = await crypto.subtle.importKey('raw', Uint8Array.from(password, c => c.charCodeAt(0)), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: rounds }, key, 256);
+    return { salt: toHex(salt), hash: toHex(new Uint8Array(bits)), rounds };
+  }
+  /* The rules let a facilitator write exactly this: one new active player with
+   * the chip in /console/scan, its password hash, and the next revision. Existing
+   * players cannot be changed, so these are single paths, not the whole directory. */
+  async function registerChip({ card, name, level, password }) {
+    check(validName(name) && [1, 2, 3].includes(level), 'Invalid name or difficulty');
+    check(typeof password === 'string' && /^[ -~]{4,32}$/.test(password), 'Use 4 to 32 English letters, numbers or symbols for the password');
+    const id = 'P-' + hex(10), login = await passwordRecord(password);
+    for (let attempt = 1; ; attempt++) {
+      const s = await read('console/scan');
+      if (!isNewChip(s) || s.card !== card) fail(409, 'This chip scan has expired. Tap the chip on the console again.');
+      const dir = (await read('playerDirectory')) || {};
+      if (dir.cards && dir.cards[card]) fail(409, 'This chip already belongs to a player.');
+      if (Object.keys(dir.profiles || {}).length >= 16) fail(409, 'The player list is full (16). An admin can delete a player.');
+      // The name is the username on the console, so it must be unique.
+      if (Object.values(dir.profiles || {}).some(p => p.name.toLowerCase() === name.toLowerCase()))
+        fail(409, `There is already a player called ${name}. Choose another name.`);
+      const revision = (dir.revision || 0) + 1;
+      try {
+        await db.ref().update({
+          ['playerDirectory/profiles/' + id]: { name, active: true, difficulty: level },
+          ['playerDirectory/cards/' + card]: id, 'playerDirectory/revision': revision, ['playerLogins/' + id]: login
+        });
+      } catch (e) {
+        // Someone else saved in between: the revision moved on, so read again.
+        if (attempt < 3 && ((await read('playerDirectory/revision')) || 0) >= revision) continue;
+        await audit('register', id, 'failed');
+        firebaseError(e);
+      }
+      await audit('register', id, 'applied');
+      request('refresh').catch(() => {});              // the console reloads the players now, not in 30 s
+      return { ok: true, id, revision };
+    }
+  }
+
   /* ---------- history (ported from backend/domain.js) ---------- */
   function historyFilter(b) {
     if (b.result) check(['TIMEOUT', 'SUCCESS'].includes(b.result), 'Unknown result');
@@ -292,6 +356,7 @@
     if (op === 'history') return history(b);
     if (op === 'historyStats') return historyStats(b);
     if (op === 'players') return profileList();        // names for the history filter (rules: staff may read)
+    if (op === 'register') return registerChip(b);     // an unregistered chip: facilitator or admin
     permit(admin);                                     // everything below: admins only
     if (op === 'users') return { users: [], version: 0 };
     if (op === 'settings') return (await read('gameSettings')) || { ...GAME };
@@ -343,6 +408,7 @@
         await change(db.ref('playerDirectory'), dir => applyProfile(dir, b, card, id));
       } catch (e) { await audit(op, id, 'failed'); throw e; }
       await audit(op, id, 'applied');
+      if (op === 'delete') db.ref('playerLogins/' + id).remove().catch(() => {});
       if (card) { const job = scan; scan = null; await request('cancelScan', { token: job.token }).catch(() => {}); }
       request('refresh').catch(() => {});              // the console reloads the directory now, not in 30 s
       return { ok: true };
@@ -431,7 +497,7 @@
 
   window.EscapeCloud = {
     ready: () => readyPromise,
-    account, signIn, signOut, run, consoleLink,
+    account, signIn, signOut, run, consoleLink, watchNewChip,
     sendResetLink: email => auth.sendPasswordResetEmail(email),
     facilitatorEmail: site.facilitatorEmail || '', adminEmail: site.adminEmail || ''
   };

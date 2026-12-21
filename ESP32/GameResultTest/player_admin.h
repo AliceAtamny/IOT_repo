@@ -23,6 +23,21 @@ inline bool ownsScan(const char *actor,uint32_t token) {
 inline void expire(bool available) {
   if (scan.token && (!available || millis()-scan.since>=45000)) scan={};
 }
+/* A chip tapped before a game that belongs to no player. The website offers it
+ * to a signed-in facilitator or admin (cloud_commands.h); nobody can register
+ * it at the console. Kept for 5 minutes, as in the Firebase rules. */
+struct Unknown { char card[15]; uint32_t since,taps; };
+static Unknown unknown{};
+inline void noteUnknown(const char *uid) {
+  if (!storageOk || cache.conflict || !validCard(uid) || cache.dir.owner(uid)>=0) return;
+  strcpy(unknown.card,uid);
+  unknown.since=millis();
+  ++unknown.taps;
+}
+inline void expireUnknown(bool idle) {
+  if (*unknown.card && (!idle || scan.token || millis()-unknown.since>=300000 ||
+      cache.dir.owner(unknown.card)>=0)) *unknown.card=0;
+}
 #ifndef PLAYER_STORE_HOST_TEST
 inline void scanner(JsonDocument &req,JsonObject d,bool idle) {
   const char *op=req["op"] | "", *actor=req["actor"] | "", *role=req["role"] | "";

@@ -122,11 +122,7 @@ GameResult lastEndedResult = GameResult::NONE;
 char lastUnknownCard[24] = "";
 /* Before a game the player chooses how to log in: chip or username + password. */
 enum class LoginView : uint8_t { CHOICE, CHIP };
-#ifdef ESCAPE_CLOUD
-const LoginView FIRST_LOGIN_VIEW = LoginView::CHIP;     // password login needs the gateway's player accounts
-#else
 const LoginView FIRST_LOGIN_VIEW = LoginView::CHOICE;
-#endif
 LoginView loginView = FIRST_LOGIN_VIEW;
 bool manualLogin = false;                   // identified with a password: chips are ignored until Change player / Reset
 uint32_t unknownSeenAt = 0;                 // last read of a chip that is not a player
@@ -356,7 +352,10 @@ void drawScreen() {
         ui::backLabel(tft, BTN_BACK, ILI9341_WHITE);
       }
       centered(nfcOk ? "Scan your card" : "NFC ERROR", 112, 3, C_SOFT);
-      if (lastUnknownCard[0]) {
+      if (lastUnknownCard[0] && !strcmp(lastUnknownCard, players::unknown.card)) {
+        centered("New chip", 160, 2, ILI9341_YELLOW);        // only the website can register it
+        centered("Ask the facilitator to add you", 190, 1, ILI9341_WHITE);
+      } else if (lastUnknownCard[0]) {
         centered(players::cache.conflict ? "Sync conflict" : "Card not active", 160, 2, ILI9341_YELLOW);
         centered("Ask an administrator", 190, 1, ILI9341_WHITE);
       } else {
@@ -693,7 +692,7 @@ void identifyPlayer(const players::Profile &p, bool manual) {
   wsSendEvent("PLAYER_IDENTIFIED");
   sendState();
 }
-/* The gateway accepted the username and password of this profile. */
+/* The username and password of this profile were accepted. */
 void loginPlayer(const char *id) {
   if (game.state != GameState::IDLE || players::scan.token) return;
   const int i = players::cache.dir.find(id);
@@ -748,6 +747,9 @@ void scanCard(const char *uid) {
   unknownSeenAt = millis();
   if (!strcmp(lastUnknownCard, uid)) return;           // report an unknown card once, not every poll
   strlcpy(lastUnknownCard, uid, sizeof(lastUnknownCard));
+#ifdef ESCAPE_CLOUD
+  if (cloudOnline()) players::noteUnknown(uid);        // the website offers it to the signed-in staff
+#endif
   Serial.println("[RFID] card unavailable");
   wsSendEvent("CARD_UNKNOWN");
   screenDirty = true;

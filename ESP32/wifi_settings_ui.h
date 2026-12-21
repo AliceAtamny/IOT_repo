@@ -13,6 +13,9 @@
 #include "tft_keyboard.h"
 #include "secure_link.h"
 #include "player_store.h"
+#ifdef ESCAPE_CLOUD
+#include "player_password.h"
+#endif
 #include "wifi_manager.h"
 #include <ArduinoJson.h>
 #include <time.h>
@@ -126,6 +129,10 @@ class WifiSettingsUi {
     if (!active_) return false;
     const uint32_t now = millis();
     if (gameRunning || now - lastTouchMs_ > WIFI_UI_IDLE_CLOSE_MS) { close(); return true; }
+#ifdef ESCAPE_CLOUD
+    if (playerMode_) playerPoll();
+    else
+#endif
     pollService(now);
     if (now - lastPoll_ >= 20) { lastPoll_ = now; pollTouch(); }
     if (playerMode_ && screen_ == Screen::MESSAGE && millis() - messageAt_ >= 5000) closeRequested_ = true;
@@ -180,6 +187,9 @@ class WifiSettingsUi {
 
   void close() {
     clearSession();
+#ifdef ESCAPE_CLOUD
+    passwords::cancel();
+#endif
     down_ = false; downCnt_ = upCnt_ = 0; waitRelease_ = false;
     g().fillScreen(ui::BG);
     active_ = false; closeRequested_ = false; kb_.wipe();
@@ -261,7 +271,7 @@ class WifiSettingsUi {
         break;
       case Screen::SECRET: kb_.open(g(), "Sign in  /  Password", 256, true, "", TftKeyboard::Mode::LOWER, false); break;
       case Screen::PLAYER_NAME:
-        if (panel::online()) kb_.open(g(), "Player login  /  Username", 64, false, playerUser_, TftKeyboard::Mode::LOWER, true, true);
+        if (playerOnline()) kb_.open(g(), "Player login  /  Username", 64, false, playerUser_, TftKeyboard::Mode::LOWER, true, true);
         else playerMessage("Console offline", "The password cannot be checked right now.", "Use your chip, or try again in a moment.");
         break;
       case Screen::PLAYER_PASS: kb_.open(g(), "Player login  /  Password", 256, true, "", TftKeyboard::Mode::LOWER, true, true); break;

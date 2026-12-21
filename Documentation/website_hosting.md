@@ -11,6 +11,7 @@ internet: no laptop and no gateway. This is the default build (`ESCAPE_CLOUD`).
 | Live dashboard: Start, Pause, Resume | yes | yes |
 | Reset (always asks to confirm) | yes | yes |
 | Game history and statistics | yes | yes |
+| Add the player of an unregistered chip (dashboard) | yes | yes |
 | Players: new player + card, edit, disable, revoke, delete | – | yes |
 | Game timers | – | yes |
 | Console Wi-Fi | – | yes |
@@ -27,10 +28,26 @@ internet: no laptop and no gateway. This is the default build (`ESCAPE_CLOUD`).
 - Every action is in the audit log with the account that did it. With one shared
   facilitator account, the log shows "Facilitator", not which person.
 
-**Player sign-in on the console:** with the website on Firebase Hosting the
-console screen asks for the player's chip. The chip-or-password choice (Jawad's
-console login) needs the gateway's player accounts, so it appears only in the
-gateway build.
+**New player from an unregistered chip:** before a game, the player taps a chip
+that has no player. The console shows *New chip · Ask the facilitator to add
+you* and nothing can be entered there. On the dashboard, *New chip scanned*
+opens for every signed-in facilitator and admin: enter a name and a password (4
+to 32 characters), choose the difficulty and select *Add player*. Names must be
+different, because the name is the username. When the page says so, the player
+taps the chip again to play. The scan is valid for 5 minutes; tapping the chip
+again renews it. The rules let a facilitator add only a new player with the chip
+the console just read, never change or delete an existing one. A chip of a
+disabled player is not offered: an admin enables that player in *Account &
+settings → Players*.
+
+**Player sign-in on the console:** the screen asks *Chip* or *Password*. The
+username is the player's name (upper and lower case do not matter); the password
+is the one entered when the player was added. Players added in another way have
+no password and use the chip. Five wrong passwords in a row lock password login
+for a minute. The password is never stored: `/playerLogins/<id>` holds a salted
+PBKDF2-SHA256 hash that only the console can read. Checking it needs the
+internet; offline, use the chip. A forgotten password cannot be shown or changed
+yet: the player uses the chip, or an admin deletes and re-adds the player.
 
 ## Difficulty (levels 1–3)
 

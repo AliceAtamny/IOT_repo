@@ -12,6 +12,8 @@ Player management goes through the HTTPS gateway with an account. There is no ad
 
 ## Operation
 
+**Website on Firebase Hosting:** a facilitator or admin can also add a player from the dashboard after an unregistered chip is tapped; see [website_hosting.md](website_hosting.md). The rest of this section describes the gateway build.
+
 Reset to IDLE before managing players. Choose New player, enter a name, scan an unassigned card and confirm. On the web press Scan card first. The touchscreen begins scanning after name entry. Use 1–18 ASCII characters including a letter or digit. Spaces, periods, underscores, apostrophes and hyphens are supported. Scans expire after 45 seconds. No UID field is accepted for assignment. Serial test inputs never enroll cards.
 
 Select a player by name and ID. On the touchscreen use Prev and Next. Edit the name, change the timer preset or scan a replacement, then confirm. Revoke removes the mapping for the selected player, even if the card was lost. Deactivation preserves its reservation. Delete removes the profile and mapping, leaving sessions intact. Previously removed cards can be explicitly enrolled again. Registration and edits require no further firmware upload.
@@ -29,6 +31,8 @@ The **username** is the player's name in `/playerDirectory` (upper/lower case ig
 | Player exists without an account | `NO_LOGIN` | No password yet |
 | Name shared by several players | `NAME_NOT_UNIQUE` | Name used twice |
 | Profile or account inactive | `PLAYER_INACTIVE` | Player not active |
+
+**Website on Firebase Hosting (no gateway, `ESCAPE_CLOUD`):** the same screens. The password is the one entered in *New chip scanned* when the player was added, and the username is the name only (no email). The console reads the salted hash in `/playerLogins/<id>` and compares it itself (`ESP32/player_password.h`), so this needs the internet. Five wrong passwords in a row lock password login for a minute. The rest of this section is about the gateway.
 
 To add a player without a chip: *Players* → New player → name → **Create without card**. Then *Users* → new account with role Player linked to that profile, and *Send password link*. Until the player sets a password through that link, every password is wrong. The login only identifies the player: it opens no session and grants no rights. Attempts are limited (30 per minute per console, 8 per account in 5 minutes) and audited as `player.login.ok` / `player.login.fail`. The console names the reason on purpose, so someone standing at it can learn which player names exist.
 

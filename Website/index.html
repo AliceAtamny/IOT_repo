@@ -77,6 +77,30 @@
   </div>
 </header>
 
+<!-- ===== An unregistered chip was tapped on the console: add its player (facilitator or admin) ===== -->
+<p class="sr-only" id="newChipLive" role="status"></p>
+<section class="panel new-chip" id="newChip" aria-labelledby="h-newchip" hidden>
+  <h2 class="ph" id="h-newchip">New chip scanned</h2>
+  <p id="newChipText">This chip has no player yet. Enter a name and a password to add one.</p>
+  <form id="newChipForm" novalidate>
+    <label class="new-chip-name">Player name
+      <input id="newChipName" type="text" maxlength="18" autocomplete="off" autocapitalize="words" spellcheck="false" required aria-describedby="newChipMsg"></label>
+    <label class="new-chip-pass">Password
+      <span class="pass-box"><input id="newChipPass" type="password" minlength="4" maxlength="32" autocomplete="new-password" required aria-describedby="newChipPassHelp newChipMsg">
+        <button class="pass-show" id="newChipShow" type="button" aria-pressed="false" aria-label="Show password">Show</button></span></label>
+    <label>Difficulty
+      <select id="newChipLevel">
+        <option value="1">Easy</option>
+        <option value="2">Medium</option>
+        <option value="3">Hard</option>
+      </select></label>
+    <button class="btn btn-start" id="newChipAdd" type="submit">Add player</button>
+    <button class="btn btn-ghost" id="newChipClose" type="button">Not now</button>
+  </form>
+  <p class="new-chip-help" id="newChipPassHelp">At least 4 characters. The player can then log in on the console with the chip, or with this name and password.</p>
+  <p class="new-chip-msg" id="newChipMsg" role="status"></p>
+</section>
+
 <!-- ===== Dashboard ===== -->
 <main id="main" class="dash" tabindex="-1">
 
@@ -279,7 +303,7 @@
       <legend>RFID reader (PN532)</legend>
       <button class="btn btn-ghost btn-sim" type="button" data-card="04A1B2C3">Scan Dana's card</button>
       <button class="btn btn-ghost btn-sim" type="button" data-card="04D5E6F7">Scan Noam's card</button>
-      <button class="btn btn-ghost btn-sim" type="button" data-card="04FFEE01">Scan an unknown card</button>
+      <button class="btn btn-ghost btn-sim" type="button" data-card="04FFEE01">Scan an unregistered chip</button>
     </fieldset>
     <fieldset class="sim-box">
       <legend>Hand module</legend>
@@ -298,6 +322,12 @@
       <label class="switch">Console link (WebSocket)<input type="checkbox" id="simConsole" checked></label>
       <label class="switch">Hand module linked<input type="checkbox" id="simHand" checked></label>
       <label class="switch">Internet / Firebase<input type="checkbox" id="simNet" checked></label>
+    </fieldset>
+    <fieldset class="sim-box">
+      <legend>Password login (touchscreen)</legend>
+      <label>Username <input id="simUser" type="text" autocomplete="off"></label>
+      <label>Password <input id="simPass" type="password" autocomplete="off"></label>
+      <button class="btn btn-ghost btn-sim" type="button" id="simLogin">Log in with password</button>
     </fieldset>
     <fieldset class="sim-box">
       <legend>Scenarios</legend>
