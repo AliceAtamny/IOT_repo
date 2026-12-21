@@ -145,11 +145,13 @@ inline bool startWebServer() {
   }
 
   AsyncWebServer &srv = server();
+#ifndef MANAGED_BOX
   for (size_t i = 0; i < WEB_ASSET_COUNT; i++) {
     const WebAsset *asset = &WEB_ASSETS[i];
     srv.on(asset->path, HTTP_GET, [asset](AsyncWebServerRequest *request) { sendAsset(request, *asset); });
   }
   srv.on("/", HTTP_GET, [](AsyncWebServerRequest *request) { sendAsset(request, WEB_ASSETS[WEB_INDEX]); });
+#endif
   srv.onNotFound([](AsyncWebServerRequest *request) {
     state().notFound.fetch_add(1);
     request->send(404, "text/plain", "Not found. The dashboard is at /");

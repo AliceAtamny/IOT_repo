@@ -1,5 +1,7 @@
 ## XXXXX Project by : Alice atamny, Nour Saad, Jawad Mobarky
   
+[Managed console deployment, access roles and tests](Documentation/admin.md)
+
 ## Details about the project
  
 ## Folder description :
