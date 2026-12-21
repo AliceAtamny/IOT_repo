@@ -74,6 +74,10 @@ test('sign-in page: facilitator password, Admin button, switch to admin, sign ou
   assert.equal(s.$('login').hidden, false);
   assert.equal(s.$('emailField').hidden, true);                  // password only
   assert.equal(s.$('adminLogin').hidden, false);
+  s.$('forgotAdmin').click();                                     // forgot the admin password: link by email
+  await until(() => w.fb.auth.resets.length);
+  assert.deepEqual([...w.fb.auth.resets], [USERS.adminuid.email]);
+  w.fb.auth.resets.length = 0;
   s.$('password').value = 'wrong';
   s.$('login').querySelector('.btn-start').click();
   await until(() => /Wrong password/.test(s.$('loginMsg').textContent));

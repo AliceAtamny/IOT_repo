@@ -749,6 +749,15 @@
     $('email').required = false;
     $('reset').hidden = true;
     $('adminLogin').hidden = false;
+    $('cloudForgot').hidden = false;
+    // Sends Firebase's "set a new password" email to that account's address.
+    const forgot = email => async () => {
+      message('loginMsg', 'Please wait…');
+      try { message('loginMsg', await sendLink(email), 'ok'); }
+      catch (e) { message('loginMsg', e.message, 'err'); }
+    };
+    $('forgotAdmin').onclick = forgot(cloud.adminEmail);
+    $('forgotFacilitator').onclick = forgot(cloud.facilitatorEmail);
     $('login').querySelector('.btn-start').textContent = 'Facilitator sign-in';
     $('loginTitle').textContent = 'Sign in';
     $('login').querySelector('.note').textContent = 'Facilitators: enter the facilitator password. Admins: enter the admin password and select Admin.';
