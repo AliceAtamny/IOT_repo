@@ -293,11 +293,12 @@ const char *timerKey(uint8_t id) {
 }
 void drawTimers() {
   title("Game timers");
-  line(40,"Tap a preset to edit its limit in seconds.");
+  line(40,"Game time of each level. Tap Edit to change it.");
   for (int i=0;i<3;i++) {
     uint8_t id=B_STANDARD+i;
     const int y=67+i*42;
-    text(8,y+9,timerKey(id),2,ui::TEXT);
+    static const char *const LEVEL_LABEL[]={"1 Easy","2 Medium","3 Hard"};   // 7x7, 9x9, 11x11
+    text(8,y+9,LEVEL_LABEL[i],2,ui::TEXT);
     char value[18];
     snprintf(value,sizeof(value),"%u sec",page_[timerKey(id)] | 0u);
     text(123,y+9,value,2,ui::GREEN);

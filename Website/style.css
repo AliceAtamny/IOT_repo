@@ -425,6 +425,48 @@ main:focus { outline: none; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast[data-tone="warn"] { border-color: var(--amber); }
 
+/* ---------- 12b. Game history side panel (closed until asked for) ---------- */
+.history-btn { background: transparent; cursor: pointer; }
+.history-btn[aria-expanded="true"] { color: var(--cyan); border-color: var(--cyan); background: rgba(92, 211, 255, .12); }
+.history-panel {
+  position: fixed; z-index: 50; top: 134px; left: max(24px, calc((100vw - 1440px) / 2 + 24px)); width: 320px;
+  max-height: calc(100vh - 150px); overflow-y: auto; padding: 18px; background: var(--panel-solid);
+  border-color: var(--line-strong); box-shadow: 0 24px 70px rgba(0, 0, 0, .65), 0 0 40px rgba(92, 211, 255, .12);
+  animation: historyIn .28s var(--ease);
+}
+.history-panel::after { content: none; }
+.history-panel:focus { outline: none; }
+@keyframes historyIn { from { opacity: 0; transform: translateX(-24px); } }
+.history-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.history-head .ph { margin: 0; }
+.history-close {
+  width: 36px; height: 36px; flex: none; border-radius: 10px; cursor: pointer; font-size: 15px; line-height: 1;
+  color: var(--muted); background: rgba(255, 255, 255, .05); border: 1px solid var(--line);
+}
+.history-close:hover { color: var(--cyan); border-color: var(--cyan); }
+.history-status:empty { display: none; }
+.recent-list { display: flex; flex-direction: column; gap: 10px; }
+.recent {
+  --tone: var(--cyan); padding: 11px 14px; border-radius: 12px; background: rgba(4, 10, 24, .55);
+  border: 1px solid var(--line); border-left: 3px solid var(--tone);
+}
+.recent[data-result="TIMEOUT"] { --tone: var(--coral); }
+.recent-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.recent-name { min-width: 0; font-size: 17px; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+.recent-result { flex: none; font-size: 14px; font-weight: 700; color: var(--tone); }
+.recent-when { font-size: 13px; color: var(--muted); }
+.recent-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 7px; }
+.recent-stats dt { font-size: 12px; color: var(--muted); }
+.recent-stats dd { font: 700 16px/1.3 var(--mono); font-variant-numeric: tabular-nums; }
+@media (min-width: 1800px) {            /* room to spare: nothing is covered */
+  .history-panel { left: 24px; }
+  .history-open .topbar, .history-open .dash { margin-left: max(344px, calc((100vw - 1440px) / 2)); }
+}
+@media (max-width: 1180px) {            /* tablet and phone: along the bottom */
+  .history-panel { top: auto; bottom: 12px; left: 12px; right: 12px; width: auto; max-height: 45vh; }
+  .history-open { padding-bottom: 47vh; }
+}
+
 /* ---------- 13. Simulation panel ---------- */
 .sim { max-width: 1392px; width: calc(100% - 48px); margin: 4px auto 36px; border-style: dashed; border-color: rgba(255, 181, 71, .45); }
 .sim::before { background: linear-gradient(90deg, transparent, rgba(255, 181, 71, .9), transparent); }

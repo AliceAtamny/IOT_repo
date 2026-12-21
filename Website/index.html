@@ -72,6 +72,7 @@
     <div class="session"><span class="meta-label">Session</span><span class="mono" id="sessionId">—</span></div>
     <span class="sim-badge" id="simBadge">Simulation mode</span>
     <a class="settings-link" href="settings.html">Account &amp; settings</a>
+    <button class="settings-link history-btn" id="historyBtn" type="button" aria-expanded="false" aria-controls="historyPanel">Game history</button>
     <button class="settings-link" id="offlineWifiBtn" type="button" hidden>Console Wi-Fi</button>
   </div>
 </header>
@@ -255,6 +256,16 @@
     </section>
   </div>
 </main>
+
+<!-- ===== Game history: the last 5 results, only after a click on "Game history" ===== -->
+<aside class="panel history-panel" id="historyPanel" aria-labelledby="h-recent" tabindex="-1" hidden>
+  <div class="history-head">
+    <h2 class="ph" id="h-recent">Last 5 games</h2>
+    <button class="history-close" id="historyClose" type="button" aria-label="Close game history">✕</button>
+  </div>
+  <p class="history-status muted small" id="recentStatus" role="status"></p>
+  <ol class="recent-list" id="recentList" aria-label="Finished games, newest first"></ol>
+</aside>
 
 <!-- ===== Simulation panel: stands in for the hardware (removed when CONFIG.SIMULATION is false) ===== -->
 <section class="panel sim" id="simPanel" aria-labelledby="h-sim" hidden>
