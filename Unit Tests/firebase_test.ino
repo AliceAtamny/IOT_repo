@@ -13,8 +13,14 @@
 #include <time.h>
 
 // EDIT ONLY THESE FIVE VALUES. Keep the quotation marks.
+#if __has_include("wifi_local.h")
+#include "wifi_local.h"
+#define WIFI_SSID LOCAL_WIFI_SSID
+#define WIFI_PASSWORD LOCAL_WIFI_PASSWORD
+#else
 #define WIFI_SSID     "YOUR_WIFI_NAME"
 #define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+#endif
 #define API_KEY       "YOUR_WEB_API_KEY"
 #define USER_EMAIL    "YOUR_TEST_USER_EMAIL"
 #define USER_PASSWORD "YOUR_TEST_USER_PASSWORD"

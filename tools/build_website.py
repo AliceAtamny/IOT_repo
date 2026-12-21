@@ -169,6 +169,11 @@ def main() -> None:
         print("  WARNING:", w)
 
     print("Sketch folders:")
+    local_wifi = ESP32 / "wifi_local.h"
+    if local_wifi.is_file():
+        for folder in DEFAULT_SKETCHES + ["ESP32/HandReceiverTest", "Unit Tests"]:
+            if (ROOT / folder).is_dir():
+                write_if_changed(ROOT / folder / local_wifi.name, local_wifi.read_bytes())
     for folder in DEFAULT_SKETCHES + args.sketch:
         sync_sketch(folder)
     print("Done. Compile and upload the sketch in Arduino IDE.")

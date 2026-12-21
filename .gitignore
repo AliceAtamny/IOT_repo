@@ -6,3 +6,5 @@
 backend/node_modules/
 tools/.web-test/
 __pycache__/
+
+wifi_local.h

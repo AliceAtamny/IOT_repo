@@ -1,8 +1,14 @@
 #ifndef _SECRETS_H
 #define _SECRETS_H
 
+#if __has_include("wifi_local.h")
+#include "wifi_local.h"
+const char* ssid = LOCAL_WIFI_SSID;
+const char* password = LOCAL_WIFI_PASSWORD;
+#else
 const char*ssid = ""; //example only - your project may have ssid/pass set by user
 const char* password = "";
+#endif
 const char*  server = "speech.googleapis.com";
 
 // To get the certificate for your region run:

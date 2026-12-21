@@ -2,8 +2,14 @@
 #define SECRETS_LOCAL_H
 
 // WiFi credentials
-const char* WIFI_SSID = "ICST";
-const char* WIFI_PASSWORD = "arduino123";
+#if __has_include("wifi_local.h")
+#include "wifi_local.h"
+const char* WIFI_SSID = LOCAL_WIFI_SSID;
+const char* WIFI_PASSWORD = LOCAL_WIFI_PASSWORD;
+#else
+const char* WIFI_SSID = "Nour";
+const char* WIFI_PASSWORD = "nour1604";
+#endif
 
 // Firebase (test user from Unit Tests/firebase_test.ino). Used by firebase_link.h
 #define FIREBASE_API_KEY       "AIzaSyBhxwD1pcNrJVVPHFolfwrbl6Mi1SCLU7s"

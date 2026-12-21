@@ -206,6 +206,15 @@ inline void loadSaved() {
     x.hasSaved = validSsid(x.saved.ssid) && strcmp(x.saved.ssid, "YOUR_WIFI_NAME") != 0;
   }
   #endif
+#if defined(LOCAL_WIFI_REVISION) && !defined(ESCAPE_GATEWAY)
+  // Apply each local Wi-Fi revision once, even over a previous NVS network.
+  // Commit it only on connection. Later settings changes still take priority.
+  if (x.prefs.getUInt("localRev", 0) != LOCAL_WIFI_REVISION) {
+    strlcpy(x.saved.ssid, WIFI_SSID, sizeof(x.saved.ssid));
+    strlcpy(x.saved.pass, WIFI_PASSWORD, sizeof(x.saved.pass));
+    x.hasSaved = true;
+  }
+#endif
   x.parkChannel = x.prefs.getUChar("ch", 1);
   if (x.parkChannel < 1 || x.parkChannel > 13) x.parkChannel = 1;
 }
@@ -216,6 +225,9 @@ inline void storeSaved(const Creds &c) {
   x.prefs.putString("ssid", c.ssid);
   x.prefs.putString("pass", c.pass);
   x.prefs.putBool("cfg", true);
+#if defined(LOCAL_WIFI_REVISION) && !defined(ESCAPE_GATEWAY)
+  x.prefs.putUInt("localRev", LOCAL_WIFI_REVISION);
+#endif
 }
 
 inline void eraseSaved() {
@@ -224,6 +236,9 @@ inline void eraseSaved() {
   x.prefs.remove("ssid");
   x.prefs.remove("pass");
   x.prefs.putBool("cfg", true);                    // do not fall back to the compiled defaults
+#if defined(LOCAL_WIFI_REVISION) && !defined(ESCAPE_GATEWAY)
+  x.prefs.putUInt("localRev", LOCAL_WIFI_REVISION);
+#endif
 }
 
 inline void startAttempt(const Creds &c) {
@@ -519,6 +534,10 @@ inline void wifiManagerLoop() {
           x.isTrying = false; memset(&x.trying, 0, sizeof(x.trying));
           x.change = WifiChange::SUCCESS;
           if (x.apActive) x.apStopAt = now + WIFI_AP_AFTER_SUCCESS_MS;
+#if defined(LOCAL_WIFI_REVISION) && !defined(ESCAPE_GATEWAY)
+        } else if (x.prefs.getUInt("localRev", 0) != LOCAL_WIFI_REVISION) {
+          storeSaved(x.saved);
+#endif
         } else if (!x.prefs.isKey("cfg")) {
           storeSaved(x.saved);                     // fresh install: from now on NVS is the only source
         }

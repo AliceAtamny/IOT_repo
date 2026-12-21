@@ -11,6 +11,9 @@
 // =============================================================================
 #include <Arduino.h>
 #include <HTTPClient.h>
+#if __has_include("wifi_local.h")
+#include "wifi_local.h"
+#endif
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -68,7 +71,14 @@ static void printHelp() {
 
 static void connectWifi() {
   Preferences p;
-  p.begin("wifitest", true);
+  p.begin("wifitest", false);
+#ifdef LOCAL_WIFI_REVISION
+  if (p.getUInt("localRev", 0) != LOCAL_WIFI_REVISION) {
+    p.putString("ssid", LOCAL_WIFI_SSID);
+    p.putString("pass", LOCAL_WIFI_PASSWORD);
+    p.putUInt("localRev", LOCAL_WIFI_REVISION);
+  }
+#endif
   String ssid = p.getString("ssid", ""), pass = p.getString("pass", "");
   p.end();
   if (ssid.length() == 0) {
@@ -134,6 +144,9 @@ static void handleCommand(char* cmd, uint32_t now) {
     p.begin("wifitest", false);
     if (!strcmp(arg, "off")) {
       p.clear();
+#ifdef LOCAL_WIFI_REVISION
+      p.putUInt("localRev", LOCAL_WIFI_REVISION);
+#endif
       p.end();
       Serial.println("[wifi] forgotten. Restarting...");
       delay(200);
