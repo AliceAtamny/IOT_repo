@@ -540,7 +540,7 @@ class WifiSettingsUi {
     header("Open the dashboard");
     addBtn({4, 206, 312, 32}, "Back", B_BACK);
     drawButtons();
-#ifdef ESCAPE_CLOUD
+#if defined(ESCAPE_CLOUD) && defined(SITE_URL)
     const char *site = SITE_URL;                       // the website on Firebase Hosting
 #else
     const char *site = ADMIN_ORIGIN;

@@ -250,6 +250,10 @@ inline void perfLossLine(const char *name, uint32_t received, uint32_t lost) {
   Serial.printf("PERFLOSS,%s,%lu,%lu,%.3f\n", name, (unsigned long)received, (unsigned long)lost, pct);
 }
 
+// lwIP (ESP32 core, lwip/def.h) defines empty PERF_START / PERF_STOP for its own
+// C sources, which are already compiled: ours replace them in the sketch only.
+#undef PERF_START
+#undef PERF_STOP
 #define PERF_NOW() perfNowUs()
 #define PERF_RECORD_SINCE(id, t0) perfRecordSince((id), (t0))
 #define PERF_START(id) perfStart(id)
@@ -259,6 +263,8 @@ inline void perfLossLine(const char *name, uint32_t received, uint32_t lost) {
 
 #else  // DEBUG_MODE == 0: everything disappears
 
+#undef PERF_START                 // see above (lwIP's empty versions)
+#undef PERF_STOP
 #define PERF_NOW() ((int64_t)0)
 #define PERF_RECORD_SINCE(id, t0) do { } while (0)
 #define PERF_START(id) do { } while (0)
