@@ -62,11 +62,11 @@ constexpr uint32_t LOCAL_FLAG = 0x80000000u;   // WsCommand.clientId of a local 
 constexpr uint8_t MAX_DASHBOARDS = 2;
 
 enum class In : uint8_t { CONNECT, AUTH, COMMAND, WIFI, BAD, GONE };
-struct Inbox { In kind; uint32_t client; int32_t id; WsCmd cmd; uint8_t level; bool confirm; char code[8]; char ssid[33]; char pass[64]; };
+struct Inbox { In kind; uint32_t client; int32_t id; WsCmd cmd; uint8_t level; uint16_t seconds; bool confirm; char code[8]; char ssid[33]; char pass[64]; };
 
 /* ---- offline audit: events kept in flash until the gateway stores them ---- */
 enum class Ev : uint8_t { CODE_OK, CODE_WRONG, LOCKED, COMMAND, WIFI };
-struct Event { uint32_t atSec; uint8_t kind, cmd, ok, pad; };   // cmd: 0 none, 1..4 START..RESET, 5 CONNECT, 6 LEVEL
+struct Event { uint32_t atSec; uint8_t kind, cmd, ok, pad; };   // cmd: 0 none, 1..4 START..RESET, 5 CONNECT, 6 LEVEL, 7 SET_TIME
 constexpr uint8_t AUDIT_MAX = 32;
 struct AuditLog { uint8_t count; Event e[AUDIT_MAX]; };
 inline AuditLog &auditLog() {
@@ -88,7 +88,7 @@ inline void auditPersist() {
   if (p.begin("offaudit", false)) { p.putBytes("log", &auditLog(), sizeof(AuditLog)); p.end(); }
 }
 inline uint8_t cmdCode(WsCmd c) {
-  return c == WsCmd::START ? 1 : c == WsCmd::PAUSE ? 2 : c == WsCmd::RESUME ? 3 : c == WsCmd::LEVEL ? 6 : 4;
+  return c == WsCmd::START ? 1 : c == WsCmd::PAUSE ? 2 : c == WsCmd::RESUME ? 3 : c == WsCmd::LEVEL ? 6 : c == WsCmd::SET_TIME ? 7 : 4;
 }
 inline void auditAdd(Ev kind, uint8_t cmd = 0, bool ok = true) {
   AuditLog &log = auditLog();
@@ -155,6 +155,7 @@ inline void onWs(AsyncWebSocket *, AsyncWebSocketClient *c, AwsEventType t, void
         else if (!strcmp(type, "command") && ws_link_detail::parseCmd(d["cmd"] | "", m.cmd) && d["id"].is<int32_t>()) {
           m.kind = In::COMMAND; m.id = d["id"].as<int32_t>(); m.confirm = d["confirm"] == true;
           m.level = d["level"] | 0;
+          m.seconds = d["seconds"] | (uint16_t)0;
         } else if (!strcmp(type, "wifi") && d["ssid"].is<const char *>() && d["password"].is<const char *>()) {
           m.kind = In::WIFI; m.confirm = d["confirm"] == true;
           strlcpy(m.ssid, d["ssid"] | "", sizeof(m.ssid)); strlcpy(m.pass, d["password"] | "", sizeof(m.pass));
@@ -276,7 +277,7 @@ inline void offlineAuditUpload() {
   AuditLog &log = auditLog();
   if (!log.count || (lastSent && millis() - lastSent < 10000)) return;
   static const char *const kinds[] = {"code_ok", "code_wrong", "locked", "command", "wifi"};
-  static const char *const cmds[] = {"", "START", "PAUSE", "RESUME", "RESET", "CONNECT", "LEVEL"};
+  static const char *const cmds[] = {"", "START", "PAUSE", "RESUME", "RESET", "CONNECT", "LEVEL", "SET_TIME"};
   JsonDocument d;
   d["type"] = "offlineAudit";
   JsonArray a = d["entries"].to<JsonArray>();
@@ -284,7 +285,7 @@ inline void offlineAuditUpload() {
     const Event &e = log.e[i];
     JsonObject o = a.add<JsonObject>();
     o["kind"] = kinds[e.kind < 5 ? e.kind : 0];
-    o["cmd"] = cmds[e.cmd < 7 ? e.cmd : 0];
+    o["cmd"] = cmds[e.cmd < 8 ? e.cmd : 0];
     o["ok"] = e.ok != 0;
     if (e.atSec) o["at"] = (uint64_t)e.atSec * 1000ULL;
   }
@@ -347,7 +348,7 @@ inline void offlineLoop(const ConsoleState &s, bool gatewayOpen, bool gameActive
       }
       case In::COMMAND:
         if (!isAuthed(m.client)) { drop(m.client, 4401, "sign in first"); break; }
-        x.cmd = WsCommand{}; x.cmd.clientId = m.client | LOCAL_FLAG; x.cmd.id = m.id; x.cmd.cmd = m.cmd; x.cmd.level = m.level; x.cmd.rxUs = PERF_NOW();
+        x.cmd = WsCommand{}; x.cmd.clientId = m.client | LOCAL_FLAG; x.cmd.id = m.id; x.cmd.cmd = m.cmd; x.cmd.level = m.level; x.cmd.seconds = m.seconds; x.cmd.rxUs = PERF_NOW();
         if (m.cmd == WsCmd::RESET && !m.confirm) {         // same rule as the gateway
           offlineSendAck(x.cmd, "CONFIRM_REQUIRED");
           auditAdd(Ev::COMMAND, cmdCode(m.cmd), false);

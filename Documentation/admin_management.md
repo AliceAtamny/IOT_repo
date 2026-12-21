@@ -63,7 +63,7 @@ Recorded, with `source` (`web`, `touch`, `offline`, `device`):
 |---|---|
 | `login.ok`, `login.fail`, `logout`, `reauth.ok`, `reauth.fail`, `reset.request` | applied / denied / requested |
 | Every account, profile, timer, history and Wi-Fi change | requested → applied / failed |
-| Game commands (START, PAUSE, RESUME, RESET) | requested → applied / denied (+ the console's reason) |
+| Game commands (START, PAUSE, RESUME, RESET, SET_TIME) | requested → applied / denied (+ the console's reason) |
 | `device.connect`, `device.disconnect`, `device.install_conflict` | applied / denied |
 | `offline.code_ok`, `offline.code_wrong`, `offline.locked`, `offline.command`, `offline.wifi` | uploaded when the console is back online; `eventAt` = when it happened (if the console had the time) |
 

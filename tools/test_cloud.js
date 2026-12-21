@@ -202,8 +202,12 @@ test('live game control through Firebase: facilitator runs games, reset confirma
     link.send({type:'command', cmd, id, ...extra});
     return until(() => msgs.find(m => m.type === 'ack' && m.id === id));
   };
+  assert.equal((await ack('SET_TIME', {seconds:420})).ok, true);          // the next game's time
+  assert.equal(w.sim.game.timeLimit, 420);
   assert.equal((await ack('START')).ok, true);
   assert.equal(w.sim.game.state, 'RUNNING');
+  assert.equal((await ack('SET_TIME', {seconds:600})).reason, 'INVALID_STATE');   // never during a game
+  assert.equal(w.sim.game.timeLimit, 420);
   assert.equal((await ack('PAUSE')).ok, true);
   assert.equal((await ack('RESET')).reason, 'ACCESS_DENIED');           // no confirmation
   assert.equal(w.sim.game.state, 'PAUSED');

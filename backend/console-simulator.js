@@ -144,8 +144,9 @@ class ConsoleSimulator {
     const resetIdle = m.cmd === 'RESET' && m.anyScope === true && ['IDLE','ENDED'].includes(g.state) &&
       !!m.actor && ['admin','facilitator'].includes(m.role);
     const levelOk = m.cmd === 'LEVEL' && [1,2,3].includes(m.level) && !!m.actor && ['admin','facilitator'].includes(m.role);
+    const timeOk = m.cmd === 'SET_TIME' && g.state === 'IDLE' && m.anyScope === true && !!m.actor && ['admin','facilitator'].includes(m.role);
     const d = this.directory() || {};
-    if (!m.route || !(Number.isSafeInteger(m.id) && m.id >= 0) || !(resetIdle || levelOk || controls(m.actor,m.role,m.scope,g.playerId)) ||
+    if (!m.route || !(Number.isSafeInteger(m.id) && m.id >= 0) || !(resetIdle || levelOk || timeOk || controls(m.actor,m.role,m.scope,g.playerId)) ||
         (m.session || '') !== (g.sessionId || '') || (m.cmd === 'RESET' && m.confirm !== true) ||
         (m.cmd === 'START' && (m.revision !== (d.revision || 0) || m.settingsVersion !== this.settingsVersion())))
       return ack('ACCESS_DENIED');
@@ -157,10 +158,21 @@ class ConsoleSimulator {
         break;
       case 'PAUSE': if (g.state !== 'RUNNING') return ack('INVALID_STATE'); g.state = 'PAUSED'; break;
       case 'RESUME': if (g.state !== 'PAUSED') return ack('INVALID_STATE'); g.state = 'WAIT_READY'; break;
-      case 'RESET': Object.assign(g,{state:'IDLE', playerId:null, playerName:null}, mazes.forLevel(g.level)); break;
+      case 'SET_TIME':                                 // time of the next game; RESET brings the usual time back
+        if (g.state !== 'IDLE') return ack('INVALID_STATE');
+        if (!(m.seconds >= 30 && m.seconds <= 3600)) return ack('INVALID_TIME');
+        this.chosenTime = g.timeLimit = g.timeLeft = m.seconds;
+        break;
+      case 'RESET': {
+        this.chosenTime = 0;
+        const usual = mazes.DEFAULT_SECONDS[g.level - 1];
+        Object.assign(g,{state:'IDLE', playerId:null, playerName:null, timeLimit:usual, timeLeft:usual}, mazes.forLevel(g.level));
+        break;
+      }
       case 'LEVEL':                                    // only before a game starts
         if (g.state !== 'IDLE') return ack('INVALID_STATE');
-        Object.assign(g, mazes.forLevel(m.level), {timeLimit:mazes.DEFAULT_SECONDS[m.level - 1], timeLeft:mazes.DEFAULT_SECONDS[m.level - 1]});
+        Object.assign(g, mazes.forLevel(m.level), {timeLimit:this.chosenTime || mazes.DEFAULT_SECONDS[m.level - 1]});
+        g.timeLeft = g.timeLimit;
         break;
     }
     ack(null);

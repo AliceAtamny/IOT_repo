@@ -12,7 +12,7 @@ function failure(e) {
 }
 // Offline events the console may report after reconnecting (offline_mode.h).
 const OFFLINE_KINDS=new Set(['code_ok','code_wrong','locked','command','wifi']);
-const OFFLINE_CMDS=new Set(['','START','PAUSE','RESUME','RESET','CONNECT','LEVEL']);
+const OFFLINE_CMDS=new Set(['','START','PAUSE','RESUME','RESET','CONNECT','LEVEL','SET_TIME']);
 function send(ws,msg) {
   check(ws?.readyState===1 && ws.bufferedAmount<32768,503,'Disconnected');
   ws.send(JSON.stringify(msg));

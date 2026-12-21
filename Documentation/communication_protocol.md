@@ -59,9 +59,11 @@ The website team and the console team use this document as the shared contract, 
 | `PAUSE` | `RUNNING` | The facilitator pauses the game. | Freezes the timer and ignores hand-module tilt for the maze. Moves to `PAUSED`. Sends `ack`, then `state`. |
 | `RESUME` | `PAUSED` | The facilitator allows the game to continue. | **Does not resume play directly.** Moves to `WAIT_READY`, and the display shows "Press the hand-module button when ready". The timer stays frozen. Play continues only after the player presses the **hand-module button**, which sends `CONFIRM` to the console over ESP-NOW (see §4). Sends `ack`, then `state`. |
 | `RESET` | any state | Return to idle. | 1. Stops the current game and clears the timer, the robot position and the identified player. Moves to `IDLE`.<br>2. A game stopped before `ENDED` is **not saved**.<br>3. A result that is already **waiting for upload stays queued** and is still uploaded (see §8).<br>4. Sends `ack`, then `state`. |
+| `SET_TIME` | `IDLE` | Optional: choose the time limit of the **next game**. Carries `seconds`, a whole number from 30 to 3600. | Sets `timeLimit` and `timeLeft`. The time stays when a player logs in or the level changes, for one game; `RESET` brings the usual time back. Between games any facilitator may send it, like `RESET`. Sends `ack`, then `state`. |
 
 When a command is not allowed, the console **changes nothing** and replies with an `ack` where `"ok": false`:
 - `INVALID_STATE` when the command does not fit the current state.
+- `INVALID_TIME` for `SET_TIME` with `seconds` missing or outside 30–3600.
 - `NO_PLAYER` for `START` while `IDLE` with no identified player.
 
 **Inputs from the console's own hardware (not website commands):**
@@ -84,7 +86,7 @@ The `state` message carries these fields (see §5 for the full message).
 | `playerName` | string or null | Name captured at identification | `null` when `playerId` is `null` | `"Dana"` |
 | `sessionId` | string or null | ID of the current game, or, in `IDLE`, of the last game that reached `ENDED`. Also used as the Firebase key. | `null` if no game has ended since boot | `"S-000124"` |
 | `timeLeft` | int (seconds) | Remaining game time. Frozen in `PAUSED` and `WAIT_READY`. | 0 … `timeLimit` | `173` |
-| `timeLimit` | int (seconds) | Total game time | profile preset of 300, 240 or 180 | `300` |
+| `timeLimit` | int (seconds) | Total game time | usual time of the level (default 600, 480 or 360), or the time chosen with `SET_TIME` | `300` |
 | `mazeSize` | int | Maze width and height in cells | `5` | `5` |
 | `robotX` | int | Robot column (0 = left) | 0 … 4 | `2` |
 | `robotY` | int | Robot row (0 = top) | 0 … 4 | `1` |
@@ -161,7 +163,7 @@ Every message is one JSON object with a **`type`** field. The other fields depen
 
 | Field | Type | Description |
 |---|---|---|
-| `cmd` | string | `START`, `PAUSE`, `RESUME` or `RESET` |
+| `cmd` | string | `START`, `PAUSE`, `RESUME`, `RESET` or `SET_TIME` (with `seconds`) |
 | `id` | int | Increasing counter set by the website, so it can match each `ack` to its command |
 
 More examples:
@@ -170,6 +172,7 @@ More examples:
 { "type": "command", "cmd": "PAUSE",  "id": 2 }
 { "type": "command", "cmd": "RESUME", "id": 3 }
 { "type": "command", "cmd": "RESET",  "id": 4 }
+{ "type": "command", "cmd": "SET_TIME", "id": 5, "seconds": 420 }
 ```
 
 ### 5.2 Console → Website
@@ -189,7 +192,7 @@ More examples:
 | `id` | int | The `id` of the command being answered |
 | `cmd` | string | The command being answered |
 | `ok` | bool | `true` if the command was carried out |
-| `reason` | string | Present only when `ok` is `false`: `INVALID_STATE`, `NO_PLAYER`, `UNKNOWN_COMMAND` or `BAD_JSON` |
+| `reason` | string | Present only when `ok` is `false`: `INVALID_STATE`, `INVALID_TIME`, `NO_PLAYER`, `UNKNOWN_COMMAND` or `BAD_JSON` |
 
 For `BAD_JSON` the console cannot read the `id` or `cmd`, so it sends `"id": -1` and `"cmd": ""`.
 

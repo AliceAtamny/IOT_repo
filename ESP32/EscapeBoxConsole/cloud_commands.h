@@ -107,11 +107,13 @@ inline void command(const char *key, JsonObjectConst e, const ConsoleState &s) {
   const bool resetIdle = cmd == WsCmd::RESET && grants::resetsIdle(by, role, idleOrEnded);
   const int level = e["level"] | 0;
   const bool levelOk = cmd == WsCmd::LEVEL && grants::setsLevel(by, role, level);
+  // Like LEVEL: any facilitator may choose the next game's time, only while IDLE.
+  const bool timeOk = cmd == WsCmd::SET_TIME && grants::resetsIdle(by, role, s.state == GameState::IDLE);
   const bool sameSession = !strcmp(e["session"] | "", s.sessionId);
   const bool syncOk = cmd != WsCmd::START ||
     (players::storageOk && !players::cache.conflict && e["revision"] == players::cache.dir.revision &&
      e["settingsVersion"] == players::settings.version);
-  if (id < 0 || !(resetIdle || levelOk || grants::controls(by, role, e["scope"] | "", s.playerId)) || !sameSession ||
+  if (id < 0 || !(resetIdle || levelOk || timeOk || grants::controls(by, role, e["scope"] | "", s.playerId)) || !sameSession ||
       (cmd == WsCmd::RESET && e["confirm"] != true) || !syncOk) {
     ackFor(key, by, name, id, !syncOk ? "SYNC_REQUIRED" : "ACCESS_DENIED");
     return;
@@ -123,6 +125,7 @@ inline void command(const char *key, JsonObjectConst e, const ConsoleState &s) {
   WsCommand c{};
   c.clientId = CLOUD_FLAG | slot; c.id = id; c.cmd = cmd; c.rxUs = PERF_NOW();
   c.level = levelOk ? (uint8_t)level : 0;
+  c.seconds = e["seconds"] | (uint16_t)0;
   queue[queued++] = c;
 }
 

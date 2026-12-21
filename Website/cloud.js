@@ -404,6 +404,7 @@
         const entry = { kind: 'command', cmd: obj.cmd, id, scope: last.playerId || '', session: last.sessionId || '',
           revision: last.revision || 0, settingsVersion: last.settingsVersion || 0 };
         if (obj.confirm === true) entry.confirm = true;
+        if (obj.cmd === 'SET_TIME') entry.seconds = obj.seconds;
         if (obj.cmd === 'LEVEL') entry.level = obj.level;   // difficulty 1-3 of the next game
         inbox(entry).then(key => answer(key)).then(async ack => {
           await audit(obj.cmd, last.sessionId || 'console', ack.ok ? 'applied' : 'denied', { reason: ack.reason });
