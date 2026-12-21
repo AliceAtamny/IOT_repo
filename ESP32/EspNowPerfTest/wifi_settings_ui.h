@@ -10,6 +10,7 @@
 #include "touch_xpt2046.h"
 #include "tft_keyboard.h"
 #include "secure_link.h"
+#include "player_store.h"
 #include "wifi_manager.h"
 #include <ArduinoJson.h>
 #include <time.h>
@@ -110,7 +111,7 @@ class WifiSettingsUi {
     if (gameRunning || now - lastTouchMs_ > WIFI_UI_IDLE_CLOSE_MS) { close(); return true; }
     pollService(now);
     if (now - lastPoll_ >= 20) { lastPoll_ = now; pollTouch(); }
-    if (playerMode_ && screen_ == Screen::MESSAGE && now - messageAt_ >= 5000 && !down_) closeRequested_ = true;
+    if (playerMode_ && screen_ == Screen::MESSAGE && millis() - messageAt_ >= 5000) closeRequested_ = true;
     if (closeRequested_) { close(); return true; }
     if (now - lastTick_ >= 500) { lastTick_ = now; tick(); }
     return false;
@@ -239,10 +240,10 @@ class WifiSettingsUi {
         break;
       case Screen::SECRET: kb_.open(g(), "Sign in  /  Password", 256, true, "", TftKeyboard::Mode::LOWER, false); break;
       case Screen::PLAYER_NAME:
-        if (panel::online()) kb_.open(g(), "Player login  /  Username", 64, false, playerUser_);
+        if (panel::online()) kb_.open(g(), "Player login  /  Username", 64, false, playerUser_, TftKeyboard::Mode::LOWER, true, true);
         else playerMessage("Console offline", "The password cannot be checked right now.", "Use your chip, or try again in a moment.");
         break;
-      case Screen::PLAYER_PASS: kb_.open(g(), "Player login  /  Password", 256, true); break;
+      case Screen::PLAYER_PASS: kb_.open(g(), "Player login  /  Password", 256, true, "", TftKeyboard::Mode::LOWER, true, true); break;
       case Screen::HOME: drawHome(); break;
       case Screen::USERS: drawAccount(); break;
       case Screen::USER_LINKS: drawAssignments(); break;

@@ -288,7 +288,8 @@ void drawScreen() {
       loginButton(BTN_MANUAL, "Password", "Username and password");
       centered(loginNote, 272, 1, ILI9341_YELLOW);
     } else {
-      loginButton(BTN_BACK, "Back");
+      loginButton(BTN_BACK, "");
+      ui::backLabel(tft, BTN_BACK, ILI9341_WHITE);
       centered(nfcOk ? "Scan your card" : "NFC ERROR", 112, 3, C_SOFT);
       if (lastUnknownCard[0]) {
         centered(players::cache.conflict ? "Sync conflict" : "Card not active", 160, 2, ILI9341_YELLOW);
