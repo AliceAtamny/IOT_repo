@@ -2,6 +2,9 @@
 
   python3 tools/provision_device.py PORT                 first setup of a blank board:
                                                           device Firebase account + recovery Wi-Fi
+  python3 tools/provision_device.py PORT --from-file ~/escape-gateway-keys/device_account.json
+                                                          first setup, with the device account made by
+                                                          `npm run cloud-setup -- --create` (nothing typed)
   python3 tools/provision_device.py PORT --update-wifi   already provisioned board: change ONLY the
                                                           recovery Wi-Fi (for example after moving the
                                                           box). Asks for the board's device password.
@@ -45,9 +48,17 @@ def send(port, payload, ready_marker, done_markers, wait_for_ready):
         raise SystemExit("No confirmation from the board. Check the port and try again.")
 
 
-def enroll(port):
-    payload = dict(enrollDevice=True, email=input("Device Firebase email: ").strip(),
-                   password=getpass.getpass("Device password (16–128 bytes): "),
+def enroll(port, account_file=None):
+    if account_file:
+        import os
+        with open(os.path.expanduser(account_file), encoding="utf-8") as f:
+            account = json.load(f)
+        email, password = account["email"], account["password"]
+        print("Device account:", email)
+    else:
+        email = input("Device Firebase email: ").strip()
+        password = getpass.getpass("Device password (16–128 bytes): ")
+    payload = dict(enrollDevice=True, email=email, password=password,
                    ssid=input("Recovery Wi-Fi SSID: "),
                    psk=getpass.getpass("Recovery Wi-Fi password (8–63 bytes): "))
     send(port, payload, b"Waiting for USB provisioning",
@@ -69,7 +80,18 @@ def update_wifi(port):
 
 
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    if len(args) != 1 or any(a not in ("--update-wifi",) for a in sys.argv[1:] if a.startswith("--")):
+    argv = sys.argv[1:]
+    account_file = None
+    if "--from-file" in argv:
+        i = argv.index("--from-file")
+        if i + 1 >= len(argv):
+            raise SystemExit(__doc__)
+        account_file = argv[i + 1]
+        del argv[i:i + 2]
+    args = [a for a in argv if not a.startswith("--")]
+    if len(args) != 1 or any(a != "--update-wifi" for a in argv if a.startswith("--")):
         raise SystemExit(__doc__)
-    (update_wifi if "--update-wifi" in sys.argv else enroll)(args[0])
+    if "--update-wifi" in argv:
+        update_wifi(args[0])
+    else:
+        enroll(args[0], account_file)

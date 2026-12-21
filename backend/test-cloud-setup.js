@@ -37,3 +37,26 @@ test('cloud setup: roles, console registration, site config; existing data untou
   assert.match(config,/fac@example\.org/); assert.match(config,/Admin@Example\.org/);
   assert(!/password/i.test(config.replace('never passwords','')));
 });
+
+test('cloud setup --create: only missing accounts, links emailed, device password only in a private file', async t => {
+  const {createMissing} = require('./cloud_setup');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'cloud-keys-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const users = {'admin@example.org':{uid:'a'}};
+  const created = [], links = [];
+  const auth = {
+    async getUserByEmail(e) { if (users[e]) return users[e]; throw Object.assign(Error('none'),{code:'auth/user-not-found'}); },
+    async createUser(u) { created.push(u.email); users[u.email] = {uid:'n'+created.length, password:u.password}; }
+  };
+  const post = async (url,{body}) => { links.push(JSON.parse(body).email); assert.match(url,/sendOobCode\?key=K$/); return {ok:true}; };
+  const out = await createMissing({auth, apiKey:'K', keysDir:path.join(dir,'keys'), post},
+    'admin@example.org','admin+facilitator@example.org','admin+console@example.org');
+  assert.deepEqual(created,['admin+facilitator@example.org','admin+console@example.org']);   // the existing admin untouched
+  assert.deepEqual(links,['admin+facilitator@example.org']);
+  const file = path.join(dir,'keys','device_account.json');
+  const saved = JSON.parse(fs.readFileSync(file,'utf8'));
+  assert.equal(saved.email,'admin+console@example.org');
+  assert(saved.password.length >= 30);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert(!out.join(' ').includes(saved.password));                     // never printed
+});
