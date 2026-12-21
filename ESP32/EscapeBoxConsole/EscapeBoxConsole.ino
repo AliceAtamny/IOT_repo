@@ -167,6 +167,11 @@ uint16_t levelSeconds(uint8_t level) {
   return players::settings.seconds[maze::validLevel(level) ? level - 1 : 0];
 }
 
+/* Time of the next game: chosen on the website (SET_TIME), or the level's usual time.
+ * A chosen time stays when the level or the player changes; RESET clears it. */
+uint16_t chosenTime = 0;                    // seconds, 0 = not chosen
+uint16_t nextGameSeconds() { return chosenTime ? chosenTime : levelSeconds(game.level); }
+
 /* A new random maze for `level` (only while no game is running). */
 void newMaze(uint8_t level) {
   if (!maze::validLevel(level)) level = 1;
@@ -176,7 +181,7 @@ void newMaze(uint8_t level) {
   game.level = level;
   game.mazeSize = n;
   game.goalX = n - 1; game.goalY = n - 1;
-  game.timeLimit = game.timeLeft = levelSeconds(level);
+  game.timeLimit = game.timeLeft = nextGameSeconds();  // game.level is set above
   Serial.printf("[GAME] level %u (%s): new %ux%u maze, %u s, shortest path %d moves\n", (unsigned)level,
                 maze::levelName(level), (unsigned)n, (unsigned)n, (unsigned)game.timeLimit, maze::shortestPath(currentMaze));
 }
@@ -488,8 +493,14 @@ void handleCommand(const WsCommand &c) {
       resetLiveFields();
       screenDirty = true;
       break;
+    case WsCmd::SET_TIME:                              // optional: time of the next game only
+      if (game.state != GameState::IDLE) { wsSendAck(c, WS_INVALID_STATE); return; }
+      if (c.seconds < WS_TIME_MIN_S || c.seconds > WS_TIME_MAX_S) { wsSendAck(c, WS_INVALID_TIME); return; }
+      chosenTime = game.timeLimit = game.timeLeft = c.seconds;
+      break;
     case WsCmd::RESET:
       game.state = GameState::IDLE;
+      chosenTime = 0;
       newMaze(game.level);                             // same difficulty, a new maze
       levelChosen = false;
       game.playerId[0] = 0; game.playerName[0] = 0;
@@ -571,7 +582,7 @@ void pressButton() {
 void clearIdentification() {
   if (!game.playerId[0]) return;
   game.playerId[0]=game.playerName[0]=0;
-  game.timeLeft=game.timeLimit=levelSeconds(game.level);
+  game.timeLeft=game.timeLimit=nextGameSeconds();
   sendState();
 }
 /* The player of the next game, from a chip or from a password login. */
@@ -579,7 +590,7 @@ void identifyPlayer(const players::Profile &p, bool manual) {
   identifiedVersion=players::generation;
   // The profile's difficulty is the default, unless the facilitator already chose one.
   if (!levelChosen && maze::validLevel(p.level) && p.level != game.level) newMaze(p.level);
-  game.timeLimit=game.timeLeft=levelSeconds(game.level);
+  game.timeLimit=game.timeLeft=nextGameSeconds();
   strlcpy(game.playerId,p.id,sizeof(game.playerId));
   strlcpy(game.playerName,p.name,sizeof(game.playerName));
   lastUnknownCard[0] = 0;
@@ -892,8 +903,8 @@ void loop() {
   if (!gameActive) players::sync();
   if (game.state==GameState::IDLE && (identifiedVersion!=players::generation || players::scan.token))
     clearIdentification();
-  if (game.state==GameState::IDLE && game.timeLimit!=levelSeconds(game.level)) {   // admin changed the timers
-    game.timeLimit=game.timeLeft=levelSeconds(game.level);
+  if (game.state==GameState::IDLE && game.timeLimit!=nextGameSeconds()) {   // admin changed the timers
+    game.timeLimit=game.timeLeft=nextGameSeconds();
     sendState();
   }
   WsCommand c;

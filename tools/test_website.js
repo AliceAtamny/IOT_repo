@@ -173,6 +173,37 @@ test('local simulation uses neither a network session nor a device connection',a
   assert.equal(w.document.getElementById('simPanel').hidden,false);
   assert.equal(calls,0);
 });
+test('dashboard game history opens on click, updates on a saved result and sends no commands',async t=>{
+  const {window:w}=new JSDOM(page('index.html'),{url:'https://game.example/',runScripts:'outside-only'});
+  t.after(()=>w.close());
+  const $=id=>w.document.getElementById(id),sent=[],asked=[];
+  let ws,ok=true;
+  w.WebSocket=class {constructor(){ws=this;this.readyState=1} send(x){sent.push(x)} close(){}};
+  w.WebSocket.OPEN=1;
+  const game={sessionId:'S-000009',playerName:'<img src=x>',level:2,result:'SUCCESS',durationSec:95,moves:14,wallHits:3,endedAt:Date.now()};
+  w.fetch=async(path,opts)=>{
+    const {op}=JSON.parse(opts.body); asked.push(op);
+    return op==='me'?{ok:true,json:async()=>bob}:{ok,status:ok?200:503,json:async()=>({sessions:[game,{...game,result:'TIMEOUT',endedAt:undefined}]})};
+  };
+  w.eval(page('script.js')); await wait();
+  ws.onopen();
+  const saved=()=>ws.onmessage({data:JSON.stringify({type:'event',event:'RESULT_SAVED',sessionId:'S-000009'})});
+  saved(); await wait();
+  assert.equal($('historyPanel').hidden,true);                          // never opens by itself
+  assert.deepEqual(asked,['me']);
+  $('historyBtn').click(); await wait();
+  assert.equal($('historyPanel').hidden,false);
+  assert.equal($('recentList').children.length,2);
+  assert.equal($('recentList').querySelector('img'),null);
+  assert.match($('recentList').textContent,/Success.*Today.*Level 2.*01:35.*Time out.*Date unknown/);
+  saved(); await wait();
+  assert.deepEqual(asked,['me','history','history']);
+  $('historyClose').click();
+  assert.equal($('historyPanel').hidden,true);
+  ok=false; $('historyBtn').click(); await wait();
+  assert.match($('recentStatus').textContent,/Could not load/);
+  assert.deepEqual(sent,[]);
+});
 test('sensitive changes ask for the password again, then retry once',async t=>{
   const {$,w,requests,click,tab}=await settings(t,admin);
   const base=w.fetch;

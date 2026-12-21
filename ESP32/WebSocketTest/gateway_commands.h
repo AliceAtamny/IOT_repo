@@ -72,7 +72,10 @@ inline void handle(JsonDocument &d,const ConsoleState &s) {
     const int level=d["level"] | 0;
     const bool levelOk=c.cmd==WsCmd::LEVEL && grants::setsLevel(actor,role,level);
     if (levelOk) c.level=(uint8_t)level;
-    if (!c.clientId || c.id<0 || !(resetIdle || levelOk || grants::controls(actor,role,d["scope"],s.playerId)) ||
+    // Like LEVEL: any facilitator may choose the next game's time, only while IDLE.
+    const bool timeOk=c.cmd==WsCmd::SET_TIME && d["anyScope"]==true && grants::resetsIdle(actor,role,s.state==GameState::IDLE);
+    c.seconds=d["seconds"] | (uint16_t)0;
+    if (!c.clientId || c.id<0 || !(resetIdle || levelOk || timeOk || grants::controls(actor,role,d["scope"],s.playerId)) ||
         strcmp(d["session"] | "",s.sessionId) ||
         (c.cmd==WsCmd::RESET && d["confirm"]!=true) ||
         (c.cmd==WsCmd::START && (!players::storageOk || players::cache.conflict ||

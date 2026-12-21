@@ -11,6 +11,7 @@
  *   4b. Perf .............. developer-only timings, browser console only   [DEBUG_MODE]
  *   5. Dashboard .......... the UI: renders `state` / `event` / `ack`, sends `command`
  *   6. SimPanel ........... buttons that stand in for the hardware          [SIMULATION ONLY]
+ *   6b. RecentGames ....... "Game history" button: side panel with the last 5 results
  *   7. Decor .............. star field
  *   8. Boot
  *
@@ -64,6 +65,7 @@ const CONFIG = {
   OPEN_TIMEOUT_MS: 5000,     // give up on a connection attempt that hangs
   STALE_MS: 6000,            // no message for 3 keep-alives (§6 d: every 2 s) → link is dead
   TIME_LIMIT: 600,           // shown before the first `state`; the console's timeLimit wins
+  TIME_MIN: 30, TIME_MAX: 3600,   // protocol §2 SET_TIME: shortest and longest game (seconds)
   START: { x: 0, y: 0 },     // protocol §4: robot starts at (0,0)
 
   /* Difficulty levels (protocol: LEVEL command, `level` and `maze` in state).
@@ -242,13 +244,15 @@ function createSimulatedConsole() {
     if (st.timeLeft === 0) endGame('TIMEOUT');
   }, 1000);
 
+  let chosenTime = 0;                    // SET_TIME: seconds for the next game, 0 = the level's usual time
+
   /* A new maze for `level` (like newMaze() in the firmware). */
   function newMaze(level) {
     const L = CONFIG.LEVELS[level];
     maze = Maze.generate(L.size);
     goal.x = goal.y = L.size - 1;
     Object.assign(st, { level, mazeSize: L.size, maze: maze.code, goalX: goal.x, goalY: goal.y,
-      timeLimit: L.seconds, timeLeft: L.seconds, robotX: CONFIG.START.x, robotY: CONFIG.START.y });
+      timeLimit: chosenTime || L.seconds, timeLeft: chosenTime || L.seconds, robotX: CONFIG.START.x, robotY: CONFIG.START.y });
   }
 
   /* Website → console commands (protocol §2). Return a reason string to refuse. */
@@ -257,6 +261,11 @@ function createSimulatedConsole() {
       if (st.state !== 'IDLE') return 'INVALID_STATE';
       if (!CONFIG.LEVELS[msg.level]) return 'INVALID_LEVEL';
       newMaze(msg.level);
+    },
+    SET_TIME(msg) {                      // for the next game, at any level; RESET brings the usual time back
+      if (st.state !== 'IDLE') return 'INVALID_STATE';
+      if (!Number.isInteger(msg.seconds) || msg.seconds < CONFIG.TIME_MIN || msg.seconds > CONFIG.TIME_MAX) return 'INVALID_TIME';
+      chosenTime = st.timeLimit = st.timeLeft = msg.seconds;
     },
     START() {
       if (st.state !== 'IDLE') return 'INVALID_STATE';
@@ -279,6 +288,7 @@ function createSimulatedConsole() {
     },
     RESET() {                            // allowed in any state; upload queue untouched
       stopAutopilot();
+      chosenTime = 0;
       newMaze(st.level);                 // same level, a new maze
       Object.assign(st, {
         state: 'IDLE', playerId: null, playerName: null, timeLeft: st.timeLimit,
@@ -393,6 +403,7 @@ function createSimulatedConsole() {
       return true;
     },
     onAutopilotChange(fn) { autopilotListener = fn; },
+    recentGames: () => Object.values(firebase).sort((a, b) => b.endedAt - a.endedAt).slice(0, 5),
     info: () => ({ state: st.state, queued: uploadQueue.length, saved: Object.keys(firebase).length })
   };
 
@@ -676,6 +687,7 @@ function createDashboard() {
     'timer', 'timerDigits', 'timerNote', 'timerBar', 'timerFill',
     'statMoves', 'statHits', 'statTime', 'statPauses',
     'btnStart', 'btnPause', 'btnResume', 'btnReset', 'ctrlHint', 'levelNote',
+    'btnTime', 'timeDialog', 'timeForm', 'timeClose', 'timeNow', 'timeMin', 'timeSec', 'timeMsg', 'timeCancel', 'timeConfirm',
     'resultBox', 'resultTitle', 'resultGrid', 'resSession', 'resPlayer', 'resTime', 'resMoves', 'resHits', 'saveStatus', 'saveText',
     'resetDialog', 'resetText', 'endDialog', 'endCard', 'endTitle', 'endText', 'endTime', 'endMoves', 'endHits', 'toast'
   ].forEach((id) => { ui[id] = $(id); });
@@ -696,6 +708,7 @@ function createDashboard() {
   let snapshot = null;          // last finished game (gap G5)
   let facingLeft = false;
   let toastTimer = null;
+  let timeRequest = null;       // { id, seconds } of a SET_TIME waiting for its ack
 
   const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
   /** True when (x,y) is one step from `from` with no wall in between. */
@@ -832,17 +845,28 @@ function createDashboard() {
     CONFIRM_REQUIRED: 'Confirm the reset to continue.',
     NO_PLAYER: 'Log a player in on the console before starting.',
     INVALID_STATE: 'That action is not available right now.',
+    INVALID_TIME: 'Choose a time from 00:30 to 60:00.',
     INVALID_LEVEL: 'Choose level 1, 2 or 3.',
     UNKNOWN_COMMAND: 'The console did not recognise the command.',
     BAD_JSON: 'The console could not read the message.',
     RESULTS_QUEUE_FULL: '5 finished games are still waiting for upload. Connect the console to the internet before starting a new game.'
   };
-  function onAck(a) { if (!a.ok) toast(ACK_TEXT[a.reason] || 'The console refused the command.', 'warn'); }
+  function onAck(a) {
+    const asked = timeRequest && a.id === timeRequest.id ? timeRequest : null;
+    if (asked) timeRequest = null;
+    if (asked && a.ok) toast(`Game time set to ${mmss(asked.seconds)}`);
+    else if (asked && a.reason === 'UNKNOWN_COMMAND') toast('This console needs its new software before the time can be changed.', 'warn');
+    else if (!a.ok) toast(ACK_TEXT[a.reason] || 'The console refused the command.', 'warn');
+  }
 
   function sendCommand(cmd, extra) {
     const id = nextId++;
     Perf.commandSent(id, cmd);
-    if (!link || !link.send({ type: 'command', cmd, id, ...(cmd === 'RESET' ? { confirm: true } : {}), ...extra })) toast('Not connected to the console.', 'warn');
+    if (!link || !link.send({ type: 'command', cmd, id, ...(cmd === 'RESET' ? { confirm: true } : {}), ...extra })) {
+      toast('Not connected to the console.', 'warn');
+      return null;
+    }
+    return id;
   }
 
   /* --- Small helpers --- */
@@ -863,7 +887,7 @@ function createDashboard() {
     document.body.classList.toggle('offline', !connected);
     setText(ui.sessionId, (st && st.sessionId) || '—');
     renderConnections(); renderPlayer(); renderStatus(); renderMaze();
-    renderTimer(); renderStats(); renderControls(); renderResult();
+    renderTimer(); renderStats(); renderControls(); renderTime(); renderResult();
   }
 
   function setConn(row, val, status, text) { row.dataset.status = status; setText(val, text); }
@@ -1090,12 +1114,58 @@ function createDashboard() {
     } else if (window.confirm('Reset the game? ' + text)) sendCommand('RESET');
   }
 
+  /* --- Time limit of the next game: optional, only while IDLE --- */
+  const canSetTime = () => connected && !awaitingState && !!st && st.state === 'IDLE';
+  /** Seconds typed in the panel, or null when they are not a time from TIME_MIN to TIME_MAX. */
+  function typedTime() {
+    const read = (input) => (/^\d{1,2}$/.test(input.value.trim()) ? Number(input.value) : NaN);
+    const min = read(ui.timeMin), sec = read(ui.timeSec), total = min * 60 + sec;
+    return sec < 60 && total >= CONFIG.TIME_MIN && total <= CONFIG.TIME_MAX ? total : null;
+  }
+  function renderTime() {
+    const ready = canSetTime();
+    ui.btnTime.disabled = !ready;
+    if (!ui.timeDialog.open) return;
+    const seconds = typedTime();
+    if (st) setText(ui.timeNow, mmss(st.timeLimit));
+    ui.timeConfirm.disabled = !ready || seconds === null;
+    setText(ui.timeConfirm, seconds === null ? 'Confirm' : `Confirm ${mmss(seconds)}`);
+    setText(ui.timeMsg, !connected ? 'Not connected to the console.'
+      : !ready ? 'The time can be changed only before a game starts.'
+        : seconds === null ? `Choose a time from ${mmss(CONFIG.TIME_MIN)} to ${mmss(CONFIG.TIME_MAX)}.` : '');
+  }
+  function openTime() {
+    if (!canSetTime()) return;
+    ui.timeMin.value = String(Math.floor(st.timeLimit / 60));
+    ui.timeSec.value = String(st.timeLimit % 60).padStart(2, '0');
+    if (typeof ui.timeDialog.showModal === 'function') ui.timeDialog.showModal();
+    else ui.timeDialog.setAttribute('open', '');
+    renderTime();
+    ui.timeMin.focus(); ui.timeMin.select();
+  }
+  function closeTime() {
+    if (typeof ui.timeDialog.close === 'function') ui.timeDialog.close();
+    else ui.timeDialog.removeAttribute('open');
+  }
+  function confirmTime(e) {
+    e.preventDefault();
+    const seconds = typedTime();
+    if (seconds === null || !canSetTime()) return;
+    closeTime();
+    const id = sendCommand('SET_TIME', { seconds });
+    if (id !== null) timeRequest = { id, seconds };
+  }
+
   /* --- Wire up --- */
   buildBoard();
   ui.btnStart.addEventListener('click', () => sendCommand('START'));
   ui.btnPause.addEventListener('click', () => sendCommand('PAUSE'));
   ui.btnResume.addEventListener('click', () => sendCommand('RESUME'));
   ui.btnReset.addEventListener('click', askReset);
+  ui.btnTime.addEventListener('click', openTime);
+  ui.timeForm.addEventListener('submit', confirmTime);
+  ui.timeForm.addEventListener('input', renderTime);
+  [ui.timeCancel, ui.timeClose].forEach((b) => b.addEventListener('click', closeTime));
   levelBtns.forEach((b) => b.addEventListener('click', () => {
     const level = Number(b.dataset.level);
     if (!st || st.state !== 'IDLE' || st.level === level) return;
@@ -1171,6 +1241,88 @@ function createSimPanel(sim) {
   refresh();
 }
 
+/* ---------- 6b. RecentGames ----------
+ * The last 5 finished games from Firebase, in a side panel that stays closed
+ * until the facilitator clicks "Game history". Read-only: it uses the existing
+ * `history` operation of cloud.js or the gateway (newest 5 games) and never
+ * sends a command to the console. The page behind it stays usable. It reads when
+ * it is opened, and again when a new result is saved while it is open.
+ * `load` returns a promise of session records (protocol §8). */
+function createRecentGames(load) {
+  const $ = (id) => document.getElementById(id);
+  const btn = $('historyBtn'), panel = $('historyPanel'), list = $('recentList'), status = $('recentStatus');
+  let request = 0;                     // only the answer to the newest request is shown
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function when(ms) {
+    if (!Number.isFinite(ms)) return 'Date unknown';     // played before the console had the time
+    const d = new Date(ms), clock = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const day = d.toDateString() === new Date().toDateString() ? 'Today'
+      : d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+    return day + ', ' + clock;
+  }
+  function card(g) {
+    const won = g.result === 'SUCCESS';
+    const item = el('li', 'recent');
+    item.dataset.result = won ? 'SUCCESS' : 'TIMEOUT';
+    const head = el('div', 'recent-head');
+    head.append(el('span', 'recent-name', g.playerName), el('span', 'recent-result', won ? '✓ Success' : '✕ Time out'));
+    const stats = el('dl', 'recent-stats');
+    for (const [label, value] of [['Time', mmss(g.durationSec)], ['Moves', g.moves], ['Wall hits', g.wallHits]]) {
+      const box = el('div');
+      box.append(el('dt', '', label), el('dd', '', value));
+      stats.append(box);
+    }
+    item.append(head, el('p', 'recent-when', when(g.endedAt) + ' · Level ' + g.level), stats);
+    return item;
+  }
+  async function refresh() {
+    const my = ++request;
+    if (!list.children.length) status.textContent = 'Loading…';
+    try {
+      const games = await load();
+      if (my !== request) return;
+      list.replaceChildren(...games.map(card));
+      status.textContent = games.length ? '' : 'No finished games yet.';
+    } catch (e) {
+      if (my === request) status.textContent = 'Could not load the game history. Close it and try again.';
+    }
+  }
+  function show(on) {
+    panel.hidden = !on;
+    btn.setAttribute('aria-expanded', String(on));
+    document.body.classList.toggle('history-open', on);
+    if (on) { panel.focus({ preventScroll: true }); refresh(); } else { request++; btn.focus({ preventScroll: true }); }
+  }
+  btn.addEventListener('click', () => show(panel.hidden));
+  $('historyClose').addEventListener('click', () => show(false));
+  panel.addEventListener('keydown', (e) => { if (e.key === 'Escape') show(false); });
+  let savedId = null;                  // last session the console reported as saved
+  return {
+    onMessage(msg) {
+      let fresh = msg.type === 'event' && msg.event === 'RESULT_SAVED';
+      if (msg.type === 'state' && msg.resultSaved === true && msg.sessionId !== savedId) { savedId = msg.sessionId; fresh = true; }
+      if (fresh && !panel.hidden) refresh();
+    }
+  };
+}
+
+/** The newest 5 games this account may see, from Firebase (directly on Firebase Hosting, else through the gateway). */
+async function fetchRecentGames() {
+  if (window.EscapeCloud) return (await window.EscapeCloud.run({ op: 'history' })).sessions;
+  const res = await fetch('/api/action', {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'history' })
+  });
+  if (!res.ok) throw new Error('history ' + res.status);
+  return (await res.json()).sessions;
+}
+
 /* ---------- 7. Decor: star field (generated, so the HTML stays small) ---------- */
 function drawStars() {
   const svg = document.getElementById('stars');
@@ -1225,8 +1377,13 @@ function drawStars() {
   drawStars();
   const sim = CONFIG.SIMULATION ? createSimulatedConsole() : null;
   const dashboard = createDashboard();
-  const link = createConsoleLink(
-    { onOpen: dashboard.onOpen, onClose: dashboard.onClose, onMessage: dashboard.onMessage }, sim);
+  // Offline mode has no gateway, so no Firebase history to show.
+  if (OFFLINE_LOCAL) document.getElementById('historyBtn').hidden = true;
+  const recent = createRecentGames(sim ? async () => sim.hardware.recentGames() : fetchRecentGames);
+  const link = createConsoleLink({
+    onOpen: dashboard.onOpen, onClose: dashboard.onClose,
+    onMessage: (msg) => { dashboard.onMessage(msg); recent.onMessage(msg); }
+  }, sim);
   dashboard.attach(link);
   if (sim) createSimPanel(sim);
   else if (OFFLINE_LOCAL) {

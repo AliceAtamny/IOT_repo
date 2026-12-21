@@ -54,9 +54,9 @@ test('cloud-mode rules: facilitator, admin, console, strangers', {skip:!host}, a
   await denied(fac.ref('console/inbox').push({...cmd('facuid','facilitator'), at:Date.now()}));   // not the server time
   await denied(fac.ref('console/inbox').push(cmd('facuid','facilitator',{cmd:'RESET'})));        // no confirmation
   await ok(fac.ref('console/inbox').push(cmd('facuid','facilitator',{cmd:'RESET', confirm:true})));
-  await ok(fac.ref('console/inbox').push(cmd('facuid','facilitator',{cmd:'LEVEL', level:3})));         // difficulty 1-3
-  await denied(fac.ref('console/inbox').push(cmd('facuid','facilitator',{cmd:'LEVEL', level:4})));
-  await denied(fac.ref('console/inbox').push(cmd('facuid','facilitator',{cmd:'LEVEL'})));
+  await ok(fac.ref('console/inbox').push(cmd('facuid','facilitator',{cmd:'SET_TIME', seconds:420})));
+  for (const seconds of [29, 3601, 90.5, '420', null])
+    await denied(fac.ref('console/inbox').push(cmd('facuid','facilitator',{cmd:'SET_TIME', seconds})));
   await denied(fac.ref('console/inbox').push({kind:'request', op:'wifiConnect', by:'facuid', role:'facilitator', at:ServerValue.TIMESTAMP}));
   await denied(fac.ref('console/inbox').get());
   await denied(fac.ref('console/scan').get());

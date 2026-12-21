@@ -202,8 +202,12 @@ test('live game control through Firebase: facilitator runs games, reset confirma
     link.send({type:'command', cmd, id, ...extra});
     return until(() => msgs.find(m => m.type === 'ack' && m.id === id));
   };
+  assert.equal((await ack('SET_TIME', {seconds:420})).ok, true);          // the next game's time
+  assert.equal(w.sim.game.timeLimit, 420);
   assert.equal((await ack('START')).ok, true);
   assert.equal(w.sim.game.state, 'RUNNING');
+  assert.equal((await ack('SET_TIME', {seconds:600})).reason, 'INVALID_STATE');   // never during a game
+  assert.equal(w.sim.game.timeLimit, 420);
   assert.equal((await ack('PAUSE')).ok, true);
   assert.equal((await ack('RESET')).reason, 'ACCESS_DENIED');           // no confirmation
   assert.equal(w.sim.game.state, 'PAUSED');
@@ -219,6 +223,21 @@ test('live game control through Firebase: facilitator runs games, reset confirma
   const audit = Object.values(w.fb.get('audit'));
   assert(audit.some(a => a.op === 'START' && a.status === 'applied' && a.uid === 'facuid'));
   assert(audit.some(a => a.op === 'RESET' && a.status === 'denied' && a.reason === 'ACCESS_DENIED'));
+});
+
+test('dashboard page: Game history opens on click with the newest 5 games', async t => {
+  const w = world(t);
+  for (let n = 1; n <= 7; n++) w.fb.write('sessions/S-00000' + n, {sessionId:'S-00000' + n, playerId:'P-1234567890ABCDEF1234',
+    playerName:'Player ' + n, puzzle:'maze', mode:'movement', level:1, mazeSize:5, result:n % 2 ? 'SUCCESS' : 'TIMEOUT',
+    durationSec:60 + n, moves:n, wallHits:0, pauses:0, endedAt:w.clock() - 100000 + n});
+  await w.fb.auth.signInWithEmailAndPassword(USERS.facuid.email, 'fac-pass');
+  const d = await open(t, w, 'index.html');
+  assert.equal(d.$('historyPanel').hidden, true);
+  d.$('historyBtn').click();
+  await until(() => d.$('recentList').children.length);
+  assert.deepEqual([...d.win.document.querySelectorAll('.recent-name')].map(x => x.textContent),
+    ['Player 7','Player 6','Player 5','Player 4','Player 3']);
+  assert.equal(w.fb.get('console/inbox'), null);                 // nothing was sent to the console
 });
 
 test('dashboard page: signed-in facilitator sees the console state from Firebase', async t => {

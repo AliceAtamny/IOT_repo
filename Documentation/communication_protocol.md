@@ -55,14 +55,15 @@ The website team and the console team use this document as the shared contract, 
 
 | Command | Allowed in state | Description | Expected console behavior |
 |---|---|---|---|
-| `START` | `IDLE` **and** a player is identified (`playerId` is not `null`) | Start a new game for the identified player. | 1. Creates a new unique `sessionId` (see §8).<br>2. Keeps the maze of the selected level (see `LEVEL`), places the robot at (0,0) and sets the timer.<br>3. Moves to `RUNNING`.<br>4. Sends `ack`, then `state`. |
+| `START` | `IDLE` **and** a player is identified (`playerId` is not `null`) | Start a new game for the identified player. | 1. Creates a new unique `sessionId` (see §8).<br>2. Loads the fixed maze, places the robot at (0,0) and sets the timer.<br>3. Moves to `RUNNING`.<br>4. Sends `ack`, then `state`. |
 | `PAUSE` | `RUNNING` | The facilitator pauses the game. | Freezes the timer and ignores hand-module tilt for the maze. Moves to `PAUSED`. Sends `ack`, then `state`. |
 | `RESUME` | `PAUSED` | The facilitator allows the game to continue. | **Does not resume play directly.** Moves to `WAIT_READY`, and the display shows "Press the hand-module button when ready". The timer stays frozen. Play continues only after the player presses the **hand-module button**, which sends `CONFIRM` to the console over ESP-NOW (see §4). Sends `ack`, then `state`. |
-| `LEVEL` | `IDLE` only | The facilitator picks the difficulty of the next game: `"level": 1` Easy (7×7 maze), `2` Medium (9×9), `3` Hard (11×11). Any admin or facilitator with the sessions permission, before a player is identified or after. | 1. Generates a new random, always solvable maze of that size (depth-first search, `ESP32/maze.h`).<br>2. Sets `timeLimit` to the level's game timer (admin `gameSettings`; defaults 600 / 480 / 360 s).<br>3. Sends `ack`, then `state` with `level`, `mazeSize` and `maze`. In any other state: `ack` with `INVALID_STATE`, so a running game never changes. A level outside 1–3: `INVALID_LEVEL`. |
-| `RESET` | any state | Return to idle. | 1. Stops the current game and clears the timer, the robot position and the identified player. Keeps the level and generates a new maze of it. Moves to `IDLE`.<br>2. A game stopped before `ENDED` is **not saved**.<br>3. A result that is already **waiting for upload stays queued** and is still uploaded (see §8).<br>4. Sends `ack`, then `state`. |
+| `RESET` | any state | Return to idle. | 1. Stops the current game and clears the timer, the robot position and the identified player. Moves to `IDLE`.<br>2. A game stopped before `ENDED` is **not saved**.<br>3. A result that is already **waiting for upload stays queued** and is still uploaded (see §8).<br>4. Sends `ack`, then `state`. |
+| `SET_TIME` | `IDLE` | Optional: choose the time limit of the **next game**. Carries `seconds`, a whole number from 30 to 3600. | Sets `timeLimit` and `timeLeft`. The time stays when a player logs in or the level changes, for one game; `RESET` brings the usual time back. Between games any facilitator may send it, like `RESET`. Sends `ack`, then `state`. |
 
 When a command is not allowed, the console **changes nothing** and replies with an `ack` where `"ok": false`:
 - `INVALID_STATE` when the command does not fit the current state.
+- `INVALID_TIME` for `SET_TIME` with `seconds` missing or outside 30–3600.
 - `NO_PLAYER` for `START` while `IDLE` with no identified player.
 
 **Inputs from the console's own hardware (not website commands):**
@@ -85,14 +86,12 @@ The `state` message carries these fields (see §5 for the full message).
 | `playerName` | string or null | Name captured at identification | `null` when `playerId` is `null` | `"Dana"` |
 | `sessionId` | string or null | ID of the current game, or, in `IDLE`, of the last game that reached `ENDED`. Also used as the Firebase key. | `null` if no game has ended since boot | `"S-000124"` |
 | `timeLeft` | int (seconds) | Remaining game time. Frozen in `PAUSED` and `WAIT_READY`. | 0 … `timeLimit` | `173` |
-| `timeLimit` | int (seconds) | Total game time | game timer of the level: defaults 600, 480, 360 | `480` |
-| `level` | int | Difficulty of the current or next game | `1` Easy, `2` Medium, `3` Hard | `2` |
-| `mazeSize` | int | Maze width and height in cells | `7`, `9` or `11` (by level) | `9` |
-| `maze` | string | The console's maze: one hex digit per cell, row by row from the top-left; bits `1` wall up, `2` right, `4` down, `8` left | `mazeSize`² characters | `"9A3C…"` |
-| `robotX` | int | Robot column (0 = left) | 0 … `mazeSize`−1 | `2` |
-| `robotY` | int | Robot row (0 = top) | 0 … `mazeSize`−1 | `1` |
-| `goalX` | int | Exit (reactor room) column | `mazeSize`−1 | `8` |
-| `goalY` | int | Exit row | `mazeSize`−1 | `8` |
+| `timeLimit` | int (seconds) | Total game time | usual time of the level (default 600, 480 or 360), or the time chosen with `SET_TIME` | `300` |
+| `mazeSize` | int | Maze width and height in cells | `5` | `5` |
+| `robotX` | int | Robot column (0 = left) | 0 … 4 | `2` |
+| `robotY` | int | Robot row (0 = top) | 0 … 4 | `1` |
+| `goalX` | int | Exit (reactor room) column | `4` (fixed) | `4` |
+| `goalY` | int | Exit row | `4` (fixed) | `4` |
 | `moves` | int | Successful robot moves in the current game | ≥ 0 | `9` |
 | `wallHits` | int | Attempts to move into a wall in the current game | ≥ 0 | `3` |
 | `tilt` | string | Current direction read from the hand module | `NONE`, `UP`, `DOWN`, `LEFT`, `RIGHT` | `"LEFT"` |
@@ -164,8 +163,7 @@ Every message is one JSON object with a **`type`** field. The other fields depen
 
 | Field | Type | Description |
 |---|---|---|
-| `cmd` | string | `START`, `PAUSE`, `RESUME`, `RESET` or `LEVEL` |
-| `level` | int | `LEVEL` only: 1, 2 or 3 |
+| `cmd` | string | `START`, `PAUSE`, `RESUME`, `RESET` or `SET_TIME` (with `seconds`) |
 | `id` | int | Increasing counter set by the website, so it can match each `ack` to its command |
 
 More examples:
@@ -174,7 +172,7 @@ More examples:
 { "type": "command", "cmd": "PAUSE",  "id": 2 }
 { "type": "command", "cmd": "RESUME", "id": 3 }
 { "type": "command", "cmd": "RESET",  "id": 4 }
-{ "type": "command", "cmd": "LEVEL",  "id": 5, "level": 2 }
+{ "type": "command", "cmd": "SET_TIME", "id": 5, "seconds": 420 }
 ```
 
 ### 5.2 Console → Website
@@ -194,7 +192,7 @@ More examples:
 | `id` | int | The `id` of the command being answered |
 | `cmd` | string | The command being answered |
 | `ok` | bool | `true` if the command was carried out |
-| `reason` | string | Present only when `ok` is `false`: `INVALID_STATE`, `NO_PLAYER`, `UNKNOWN_COMMAND` or `BAD_JSON` |
+| `reason` | string | Present only when `ok` is `false`: `INVALID_STATE`, `INVALID_TIME`, `NO_PLAYER`, `UNKNOWN_COMMAND` or `BAD_JSON` |
 
 For `BAD_JSON` the console cannot read the `id` or `cmd`, so it sends `"id": -1` and `"cmd": ""`.
 
@@ -208,12 +206,10 @@ For `BAD_JSON` the console cannot read the `id` or `cmd`, so it sends `"id": -1`
   "playerName": "Dana",
   "sessionId": "S-000124",
   "timeLeft": 173,
-  "timeLimit": 480,
-  "level": 2,
-  "mazeSize": 9,
-  "maze": "<81 hex digits>",
+  "timeLimit": 300,
+  "mazeSize": 5,
   "robotX": 2, "robotY": 1,
-  "goalX": 8,  "goalY": 8,
+  "goalX": 4,  "goalY": 4,
   "moves": 9,
   "wallHits": 3,
   "tilt": "LEFT",
@@ -332,8 +328,8 @@ In this example the internet drops near the end of the game, to show that a resu
   "playerName": "Dana",
   "puzzle": "maze",
   "mode": "movement",
-  "level": 2,
-  "mazeSize": 9,
+  "level": 1,
+  "mazeSize": 5,
   "result": "SUCCESS",
   "durationSec": 142,
   "moves": 21,

@@ -70,8 +70,9 @@ class CloudConsoleSim {
     const idleOrEnded = ['IDLE','ENDED'].includes(g.state);
     const resetIdle = e.cmd === 'RESET' && idleOrEnded && !!e.by && ['admin','facilitator'].includes(e.role);
     const levelOk = e.cmd === 'LEVEL' && [1,2,3].includes(e.level) && !!e.by && ['admin','facilitator'].includes(e.role);
+    const timeOk = e.cmd === 'SET_TIME' && g.state === 'IDLE' && !!e.by && ['admin','facilitator'].includes(e.role);
     const syncOk = e.cmd !== 'START' || (e.revision === (d.revision || 0) && e.settingsVersion === this.settingsVersion());
-    if (!(Number.isSafeInteger(e.id) && e.id >= 0) || !(resetIdle || levelOk || controls(e.by, e.role, e.scope || '', g.playerId)) ||
+    if (!(Number.isSafeInteger(e.id) && e.id >= 0) || !(resetIdle || levelOk || timeOk || controls(e.by, e.role, e.scope || '', g.playerId)) ||
         (e.session || '') !== (g.sessionId || '') || (e.cmd === 'RESET' && e.confirm !== true) || !syncOk)
       return ack(!syncOk ? 'SYNC_REQUIRED' : 'ACCESS_DENIED');
     switch (e.cmd) {
@@ -82,10 +83,21 @@ class CloudConsoleSim {
         break;
       case 'PAUSE': if (g.state !== 'RUNNING') return ack('INVALID_STATE'); g.state = 'PAUSED'; break;
       case 'RESUME': if (g.state !== 'PAUSED') return ack('INVALID_STATE'); g.state = 'WAIT_READY'; break;
-      case 'RESET': Object.assign(g,{state:'IDLE', playerId:null, playerName:null}, mazes.forLevel(g.level)); break;
+      case 'SET_TIME':                                 // time of the next game; RESET brings the usual time back
+        if (g.state !== 'IDLE') return ack('INVALID_STATE');
+        if (!(e.seconds >= 30 && e.seconds <= 3600)) return ack('INVALID_TIME');
+        this.chosenTime = g.timeLimit = g.timeLeft = e.seconds;
+        break;
+      case 'RESET': {
+        this.chosenTime = 0;
+        const usual = mazes.DEFAULT_SECONDS[g.level - 1];
+        Object.assign(g,{state:'IDLE', playerId:null, playerName:null, timeLimit:usual, timeLeft:usual}, mazes.forLevel(g.level));
+        break;
+      }
       case 'LEVEL':                                    // grants::setsLevel + IDLE only (EscapeBoxConsole.ino)
         if (g.state !== 'IDLE') return ack('INVALID_STATE');
-        Object.assign(g, mazes.forLevel(e.level), {timeLimit:mazes.DEFAULT_SECONDS[e.level - 1], timeLeft:mazes.DEFAULT_SECONDS[e.level - 1]});
+        Object.assign(g, mazes.forLevel(e.level), {timeLimit:this.chosenTime || mazes.DEFAULT_SECONDS[e.level - 1]});
+        g.timeLeft = g.timeLimit;
         break;
       default: return ack('UNKNOWN_COMMAND');
     }
