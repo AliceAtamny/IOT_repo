@@ -11,6 +11,7 @@
  *   4b. Perf .............. developer-only timings, browser console only   [DEBUG_MODE]
  *   5. Dashboard .......... the UI: renders `state` / `event` / `ack`, sends `command`
  *   6. SimPanel ........... buttons that stand in for the hardware          [SIMULATION ONLY]
+ *   6b. RecentGames ....... "Game history" button: side panel with the last 5 results
  *   7. Decor .............. star field
  *   8. Boot
  *
@@ -361,6 +362,7 @@ function createSimulatedConsole(maze) {
       return true;
     },
     onAutopilotChange(fn) { autopilotListener = fn; },
+    recentGames: () => Object.values(firebase).sort((a, b) => b.endedAt - a.endedAt).slice(0, 5),
     info: () => ({ state: st.state, queued: uploadQueue.length, saved: Object.keys(firebase).length })
   };
 
@@ -1103,6 +1105,88 @@ function createSimPanel(sim) {
   refresh();
 }
 
+/* ---------- 6b. RecentGames ----------
+ * The last 5 finished games from Firebase, in a side panel that stays closed
+ * until the facilitator clicks "Game history". Read-only: it uses the existing
+ * `history` operation of cloud.js or the gateway (newest 5 games) and never
+ * sends a command to the console. The page behind it stays usable. It reads when
+ * it is opened, and again when a new result is saved while it is open.
+ * `load` returns a promise of session records (protocol §8). */
+function createRecentGames(load) {
+  const $ = (id) => document.getElementById(id);
+  const btn = $('historyBtn'), panel = $('historyPanel'), list = $('recentList'), status = $('recentStatus');
+  let request = 0;                     // only the answer to the newest request is shown
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function when(ms) {
+    if (!Number.isFinite(ms)) return 'Date unknown';     // played before the console had the time
+    const d = new Date(ms), clock = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const day = d.toDateString() === new Date().toDateString() ? 'Today'
+      : d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+    return day + ', ' + clock;
+  }
+  function card(g) {
+    const won = g.result === 'SUCCESS';
+    const item = el('li', 'recent');
+    item.dataset.result = won ? 'SUCCESS' : 'TIMEOUT';
+    const head = el('div', 'recent-head');
+    head.append(el('span', 'recent-name', g.playerName), el('span', 'recent-result', won ? '✓ Success' : '✕ Time out'));
+    const stats = el('dl', 'recent-stats');
+    for (const [label, value] of [['Time', mmss(g.durationSec)], ['Moves', g.moves], ['Wall hits', g.wallHits]]) {
+      const box = el('div');
+      box.append(el('dt', '', label), el('dd', '', value));
+      stats.append(box);
+    }
+    item.append(head, el('p', 'recent-when', when(g.endedAt) + ' · Level ' + g.level), stats);
+    return item;
+  }
+  async function refresh() {
+    const my = ++request;
+    if (!list.children.length) status.textContent = 'Loading…';
+    try {
+      const games = await load();
+      if (my !== request) return;
+      list.replaceChildren(...games.map(card));
+      status.textContent = games.length ? '' : 'No finished games yet.';
+    } catch (e) {
+      if (my === request) status.textContent = 'Could not load the game history. Close it and try again.';
+    }
+  }
+  function show(on) {
+    panel.hidden = !on;
+    btn.setAttribute('aria-expanded', String(on));
+    document.body.classList.toggle('history-open', on);
+    if (on) { panel.focus({ preventScroll: true }); refresh(); } else { request++; btn.focus({ preventScroll: true }); }
+  }
+  btn.addEventListener('click', () => show(panel.hidden));
+  $('historyClose').addEventListener('click', () => show(false));
+  panel.addEventListener('keydown', (e) => { if (e.key === 'Escape') show(false); });
+  let savedId = null;                  // last session the console reported as saved
+  return {
+    onMessage(msg) {
+      let fresh = msg.type === 'event' && msg.event === 'RESULT_SAVED';
+      if (msg.type === 'state' && msg.resultSaved === true && msg.sessionId !== savedId) { savedId = msg.sessionId; fresh = true; }
+      if (fresh && !panel.hidden) refresh();
+    }
+  };
+}
+
+/** The newest 5 games this account may see, from Firebase (directly on Firebase Hosting, else through the gateway). */
+async function fetchRecentGames() {
+  if (window.EscapeCloud) return (await window.EscapeCloud.run({ op: 'history' })).sessions;
+  const res = await fetch('/api/action', {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'history' })
+  });
+  if (!res.ok) throw new Error('history ' + res.status);
+  return (await res.json()).sessions;
+}
+
 /* ---------- 7. Decor: star field (generated, so the HTML stays small) ---------- */
 function drawStars() {
   const svg = document.getElementById('stars');
@@ -1161,8 +1245,13 @@ function drawStars() {
   }
   const sim = CONFIG.SIMULATION ? createSimulatedConsole(maze) : null;
   const dashboard = createDashboard(maze);
-  const link = createConsoleLink(
-    { onOpen: dashboard.onOpen, onClose: dashboard.onClose, onMessage: dashboard.onMessage }, sim);
+  // Offline mode has no gateway, so no Firebase history to show.
+  if (OFFLINE_LOCAL) document.getElementById('historyBtn').hidden = true;
+  const recent = createRecentGames(sim ? async () => sim.hardware.recentGames() : fetchRecentGames);
+  const link = createConsoleLink({
+    onOpen: dashboard.onOpen, onClose: dashboard.onClose,
+    onMessage: (msg) => { dashboard.onMessage(msg); recent.onMessage(msg); }
+  }, sim);
   dashboard.attach(link);
   if (sim) createSimPanel(sim);
   else if (OFFLINE_LOCAL) {

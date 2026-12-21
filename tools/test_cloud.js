@@ -221,6 +221,21 @@ test('live game control through Firebase: facilitator runs games, reset confirma
   assert(audit.some(a => a.op === 'RESET' && a.status === 'denied' && a.reason === 'ACCESS_DENIED'));
 });
 
+test('dashboard page: Game history opens on click with the newest 5 games', async t => {
+  const w = world(t);
+  for (let n = 1; n <= 7; n++) w.fb.write('sessions/S-00000' + n, {sessionId:'S-00000' + n, playerId:'P-1234567890ABCDEF1234',
+    playerName:'Player ' + n, puzzle:'maze', mode:'movement', level:1, mazeSize:5, result:n % 2 ? 'SUCCESS' : 'TIMEOUT',
+    durationSec:60 + n, moves:n, wallHits:0, pauses:0, endedAt:w.clock() - 100000 + n});
+  await w.fb.auth.signInWithEmailAndPassword(USERS.facuid.email, 'fac-pass');
+  const d = await open(t, w, 'index.html');
+  assert.equal(d.$('historyPanel').hidden, true);
+  d.$('historyBtn').click();
+  await until(() => d.$('recentList').children.length);
+  assert.deepEqual([...d.win.document.querySelectorAll('.recent-name')].map(x => x.textContent),
+    ['Player 7','Player 6','Player 5','Player 4','Player 3']);
+  assert.equal(w.fb.get('console/inbox'), null);                 // nothing was sent to the console
+});
+
 test('dashboard page: signed-in facilitator sees the console state from Firebase', async t => {
   const w = world(t);
   w.fb.write('playerDirectory', {revision:1, profiles:{'P-AAAAAAAAAAAAAAAAAAAA':{name:'Dana', active:true, difficulty:1}},
