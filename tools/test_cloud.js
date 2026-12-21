@@ -182,6 +182,50 @@ test('admin and facilitator operations through Firebase and the console', async 
   assert(!/test\.example|pass|04A1B2C3/.test(JSON.stringify(all)));
 });
 
+test('an unregistered chip: the facilitator adds its player on the dashboard', async t => {
+  const w = world(t);
+  const s = await open(t, w, 'settings.html');
+  await assert.rejects(s.cloud.run({op:'register', card:'04FFEE01', name:'Eve', level:1}), {status:401});   // signed out
+  await s.cloud.signIn(USERS.facuid.email, 'fac-pass');
+  await assert.rejects(s.cloud.run({op:'register', card:'04FFEE01', name:'Eve', level:1}), {status:409});   // never tapped
+  const d = await open(t, w, 'index.html');
+  assert.equal(d.$('newChip').hidden, true);
+  const submit = () => d.$('newChipForm').dispatchEvent(new d.win.Event('submit', {cancelable:true}));
+  await wait(40);
+  assert.equal(w.sim.tapCard('04FFEE01'), 'unknown');
+  await until(() => !d.$('newChip').hidden);
+  assert.match(d.$('newChipLive').textContent, /New chip scanned/);
+  assert.equal(d.win.document.activeElement.id, 'newChipName');
+  submit();
+  assert.match(d.$('newChipMsg').textContent, /Enter a name/);
+  d.$('newChipName').value = '<b>';
+  submit();
+  assert.equal(d.$('newChipName').getAttribute('aria-invalid'), 'true');
+  // A name typed for one chip is never kept for another chip.
+  d.$('newChipName').value = 'Wrong chip';
+  w.sim.tapCard('04FFEE02');
+  await until(() => d.$('newChipName').value === '');
+  assert.match(d.$('newChipMsg').textContent, /different chip/);
+  d.$('newChipName').value = ' Maya ';
+  d.$('newChipLevel').value = '2';
+  submit();
+  await until(() => /tap the chip again/.test(d.$('newChipMsg').textContent));
+  const dir = w.fb.get('playerDirectory'), id = Object.keys(dir.profiles)[0];
+  assert.deepEqual(dir, {revision:1, profiles:{[id]:{name:'Maya', active:true, difficulty:2}}, cards:{'04FFEE02':id}});
+  await until(() => !w.fb.get('console/scan'));
+  assert.equal(w.sim.tapCard('04FFEE02'), 'identified');
+  await until(() => d.$('newChip').hidden);
+  // Taken, stale and full are refused.
+  w.fb.write('console/scan', {unknown:true, card:'04FFEE02', at:w.clock()});
+  await assert.rejects(s.cloud.run({op:'register', card:'04FFEE02', name:'Copy', level:1}), {status:409});
+  w.fb.write('console/scan', {unknown:true, card:'04FFEE03', at:w.clock() - 400000});
+  await assert.rejects(s.cloud.run({op:'register', card:'04FFEE03', name:'Late', level:1}), {status:409});
+  assert.equal(Object.keys(w.fb.get('playerDirectory').profiles).length, 1);
+  const audit = Object.values(w.fb.get('audit'));
+  assert(audit.some(a => a.op === 'register' && a.status === 'applied' && a.uid === 'facuid' && a.target === id));
+  assert(!/04FFEE0/.test(JSON.stringify(audit)));              // no chip numbers in the log
+});
+
 test('live game control through Firebase: facilitator runs games, reset confirmation, stale commands refused', async t => {
   const w = world(t);
   w.fb.write('playerDirectory', {revision:1, profiles:{'P-AAAAAAAAAAAAAAAAAAAA':{name:'Dana', active:true, difficulty:1}},

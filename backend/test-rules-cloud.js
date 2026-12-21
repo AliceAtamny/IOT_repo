@@ -59,7 +59,9 @@ test('cloud-mode rules: facilitator, admin, console, strangers', {skip:!host}, a
     await denied(fac.ref('console/inbox').push(cmd('facuid','facilitator',{cmd:'SET_TIME', seconds})));
   await denied(fac.ref('console/inbox').push({kind:'request', op:'wifiConnect', by:'facuid', role:'facilitator', at:ServerValue.TIMESTAMP}));
   await denied(fac.ref('console/inbox').get());
-  await denied(fac.ref('console/scan').get());
+  await ok(fac.ref('console/scan').get());                                                 // an unregistered chip
+  for (const op of ['scan','cancelScan','wifiStatus'])
+    await denied(fac.ref('console/inbox').push({kind:'request', op, by:'facuid', role:'facilitator', at:ServerValue.TIMESTAMP}));
   await denied(fac.ref('playerDirectory/revision').set(2));
   await denied(fac.ref('gameSettings').set({standard:60, advanced:60, expert:60, version:2}));
   await denied(fac.ref('audit').get());
@@ -86,6 +88,32 @@ test('cloud-mode rules: facilitator, admin, console, strangers', {skip:!host}, a
   await ok(box.ref('sessions/' + S).set(rec));
   await denied(box.ref('sessions/' + S).set({...rec, moves:1}));
   await denied(fac.ref('sessions/' + S).set(rec));
+
+  // An unregistered chip: a facilitator adds exactly one new player with it, nothing else.
+  const N = 'P-CCCCCCCCCCCCCCCCCCCC', M = 'P-DDDDDDDDDDDDDDDDDDDD', C = '04FFEE01';
+  const row = {name:'Maya', active:true, difficulty:2};
+  const add = (id = N, card = C, revision = 2) => ({['profiles/' + id]:row, ['cards/' + card]:id, revision});
+  const tap = (extra = {}) => box.ref('console/scan').set({unknown:true, card:C, at:ServerValue.TIMESTAMP, ...extra});
+  await denied(fac.ref('playerDirectory').update(add(N, '04D5E6F7')));                     // a card an admin is scanning
+  await ok(tap({at:Date.now() - 400000}));
+  await denied(fac.ref('playerDirectory').update(add()));                                  // tapped too long ago
+  await ok(tap());
+  for (const db of [anon, stranger, box]) await denied(db.ref('playerDirectory').update(add()));
+  await denied(fac.ref('playerDirectory').update(add(N, '04FFEE09')));                     // not the tapped chip
+  await denied(fac.ref('playerDirectory').update(add(N, C, 3)));                           // skipped a revision
+  await denied(fac.ref('playerDirectory').update({['cards/' + C]:P, revision:2}));         // the chip for an existing player
+  await denied(fac.ref('playerDirectory').update({...add(), ['profiles/' + P]:{...row, name:'Changed'}}));
+  await denied(fac.ref('playerDirectory').update({...add(), ['profiles/' + P]:null}));
+  await denied(fac.ref('playerDirectory').update({...add(), ['cards/04A1B2C3']:null}));
+  await denied(fac.ref('playerDirectory').update({...add(), ['profiles/' + M]:row}));      // a second player
+  await denied(fac.ref('playerDirectory').update({['profiles/' + N]:row, revision:2}));    // a player without the chip
+  await denied(fac.ref('playerDirectory/revision').set(2));
+  await ok(fac.ref('playerDirectory').update(add()));
+  await denied(fac.ref('playerDirectory').update(add(M, C, 3)));                           // the chip is taken now
+  await denied(fac.ref('playerDirectory/profiles/' + N + '/name').set('Changed'));
+  await ok(fac.ref('console/inbox').push({kind:'request', op:'refresh', by:'facuid', role:'facilitator', at:ServerValue.TIMESTAMP}));
+  await ok(owner.ref('playerDirectory').update({['profiles/' + N]:null, ['cards/' + C]:null, revision:1}));
+  await ok(box.ref('console/scan').set({token:5, by:'adminuid', card:'04D5E6F7', at:ServerValue.TIMESTAMP}));
 
   // Admin: directory, timers, Wi-Fi, history deletion, audit.
   await ok(admin.ref('console/inbox').push({kind:'request', op:'wifiConnect', ssid:'Lab', password:'12345678', confirm:true,

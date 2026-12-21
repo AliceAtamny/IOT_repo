@@ -15,7 +15,9 @@
  *   /console/state            console -> all signed-in staff: the protocol v1.1
  *                             `state`, plus revision, settingsVersion, the last
  *                             event and updatedAt (server time).
- *   /console/scan             console -> admins: the card read for a new player.
+ *   /console/scan             console -> staff: the card read for a new player,
+ *                             asked for by an admin, or `unknown`: a chip
+ *                             nobody owns, tapped before a game.
  *                             The rules accept a new card in /playerDirectory
  *                             only if it is this card (provenance).
  *
@@ -147,8 +149,8 @@ inline void request(const char *key, JsonObjectConst e, const ConsoleState &s) {
       players::scanner(req, out, s.state == GameState::IDLE);
       out.remove("card");                              // the card goes only to /console/scan
     }
-  } else if (!strcmp(op, "refresh")) {                  // the admin changed the directory or timers
-    if (!grants::role(role, "admin")) out["error"] = "Admin required";
+  } else if (!strcmp(op, "refresh")) {                  // the website changed the directory or timers
+    if (!grants::role(role, "admin") && !grants::role(role, "facilitator")) out["error"] = "Sign-in required";
     else { players::refresh(); out["ok"] = true; }
   } else out["error"] = "Unknown request";
   if (req["password"].is<const char *>()) req["password"] = "";   // drop the Wi-Fi password copy
@@ -188,21 +190,27 @@ inline void onInbox(bool ok, const String &payload) {
   }
 }
 
-/* ---- the card captured for a new player ---- */
+/* ---- the card captured for a new player, or a chip nobody owns ---- */
 inline void publishScan() {
   char want[40];
   if (players::scan.token && *players::scan.card)
     snprintf(want, sizeof(want), "%s:%lu", players::scan.card, (unsigned long)players::scan.token);
   else if (players::scan.token && players::scan.duplicate) snprintf(want, sizeof(want), "dup:%lu", (unsigned long)players::scan.token);
+  else if (*players::unknown.card) snprintf(want, sizeof(want), "new:%s:%lu", players::unknown.card, (unsigned long)players::unknown.taps);
   else strcpy(want, "");
   if (!strcmp(want, publishedScan)) return;
   strlcpy(publishedScan, want, sizeof(publishedScan));
   if (!*want) { drop("console/scan"); return; }
   JsonDocument d;
-  d["token"] = players::scan.token;
-  d["by"] = (const char *)players::scan.actor;
-  d["duplicate"] = players::scan.duplicate;
-  if (*players::scan.card) d["card"] = (const char *)players::scan.card;
+  if (players::scan.token) {
+    d["token"] = players::scan.token;
+    d["by"] = (const char *)players::scan.actor;
+    d["duplicate"] = players::scan.duplicate;
+    if (*players::scan.card) d["card"] = (const char *)players::scan.card;
+  } else {
+    d["unknown"] = true;
+    d["card"] = (const char *)players::unknown.card;
+  }
   serverTime(d.as<JsonObject>(), "at");
   put("console/scan", d.as<JsonVariantConst>());
 }
@@ -234,6 +242,7 @@ inline void onPatched(bool ok, const String &) {
 inline void loop(const ConsoleState &s) {
   current = &s;
   players::expire(online() && s.state == GameState::IDLE);
+  players::expireUnknown(s.state == GameState::IDLE);
   publishScan();
   if (busy || !firebaseCanSend()) return;
   const uint32_t now = millis();

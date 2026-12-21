@@ -513,6 +513,23 @@ main:focus { outline: none; }
 .switch input:checked::after { transform: translateX(24px); background: #04111f; }
 .sim-info { font-size: 14px; color: var(--muted); }
 
+/* ---------- 13b. New chip: add its player ---------- */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.new-chip { width: min(1392px, calc(100% - 48px)); margin: 16px auto 0; border-color: var(--amber); }
+.new-chip form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-top: 14px; }
+.new-chip label { flex: 1 1 150px; font-size: 15px; color: var(--muted); }
+.new-chip .new-chip-name { flex: 3 1 260px; }
+.new-chip input, .new-chip select {
+  display: block; width: 100%; min-height: 52px; margin-top: 6px; padding: 8px 14px; border-radius: 12px; font: 600 18px var(--font);
+  color: var(--text); background: var(--panel-solid); border: 1px solid var(--line-strong);
+}
+.new-chip input[aria-invalid="true"] { border-color: var(--coral); }
+.new-chip .btn { flex: 1 1 150px; min-height: 52px; }
+.new-chip > .btn { margin-top: 14px; min-width: 150px; }
+.new-chip-msg { margin-top: 10px; font-size: 16px; color: var(--text); }
+.new-chip-msg:empty { display: none; }
+.new-chip-msg[data-tone="err"] { color: #ffbdb3; }
+
 /* ---------- 14. Responsive ---------- */
 @media (max-width: 1180px) {
   .dash { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "center center" "left right"; }
@@ -527,7 +544,7 @@ main:focus { outline: none; }
   .panel { padding: 16px; }
   .maze-side { max-width: none; }
   .banner-title { font-size: 21px; }
-  .sim { width: calc(100% - 28px); }
+  .sim, .new-chip { width: calc(100% - 28px); }
   .planet { opacity: .5; right: -110px; top: -110px; }
 }
 

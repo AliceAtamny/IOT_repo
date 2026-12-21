@@ -12,6 +12,7 @@
  *   5. Dashboard .......... the UI: renders `state` / `event` / `ack`, sends `command`
  *   6. SimPanel ........... buttons that stand in for the hardware          [SIMULATION ONLY]
  *   6b. RecentGames ....... "Game history" button: side panel with the last 5 results
+ *   6c. NewChip ........... adds the player of an unregistered chip (facilitator or admin)
  *   7. Decor .............. star field
  *   8. Boot
  *
@@ -346,11 +347,15 @@ function createSimulatedConsole() {
   setInterval(processQueue, S.UPLOAD_RETRY_MS);
 
   /* Inputs from the console's own hardware (RFID, ESP-NOW). Driven by SimPanel. */
+  let onNewChip = () => {};
   const hardware = {
+    /* An unregistered chip and its player, as watchNewChip() and `register` in cloud.js. */
+    watchNewChip(cb) { onNewChip = cb; },
+    async register({ card, name }) { S.CARDS[card] = name; return { ok: true }; },
     scanCard(uid) {
       if (st.state !== 'IDLE') return 'ignored';       // cards are read only in IDLE
       const name = S.CARDS[uid];
-      if (!name) { sendEvent('CARD_UNKNOWN', { cardId: uid }); return 'unknown'; }
+      if (!name) { sendEvent('CARD_UNKNOWN', { cardId: uid }); onNewChip({ card: uid, at: Date.now() }); return 'unknown'; }
       st.playerId = uid; st.playerName = name;
       sendEvent('PLAYER_IDENTIFIED'); sendState();
       return 'ok';
@@ -815,7 +820,7 @@ function createDashboard() {
 
   const EVENT_TEXT = {
     PLAYER_IDENTIFIED: () => 'Player identified',
-    CARD_UNKNOWN: () => 'Unrecognized or inactive card.',
+    CARD_UNKNOWN: () => 'Unregistered or inactive chip',
     WALL_HIT: () => 'The robot bumped into a wall',
     PLAYER_READY: () => `${nameOf()} pressed the button – game running again`,
     GOAL_REACHED: () => 'The robot reached the reactor!',
@@ -1323,6 +1328,92 @@ async function fetchRecentGames() {
   return (await res.json()).sessions;
 }
 
+/* ---------- 6c. NewChip ----------
+ * A chip without a player was tapped on the console: a form above the dashboard
+ * adds the player. Only signed-in staff get here, and the Firebase rules refuse
+ * anyone else. The page stays usable, and nothing is lost by "Not now": tapping
+ * the chip again brings the form back.
+ * `source`: { watchNewChip(callback), register({card, name, level}) }. */
+function createNewChip(source) {
+  const $ = (id) => document.getElementById(id);
+  const panel = $('newChip'), form = $('newChipForm'), text = $('newChipText'), msg = $('newChipMsg');
+  const name = $('newChipName'), level = $('newChipLevel'), add = $('newChipAdd'), close = $('newChipClose');
+  let chip = null;                     // {card, at} the form is for
+  let saving = false, waiting = null;  // waiting: {name, revision} until the console has the new player
+
+  function say(message, tone) { msg.dataset.tone = tone || ''; msg.textContent = message || ''; }
+  function invalid(on) { if (on) name.setAttribute('aria-invalid', 'true'); else name.removeAttribute('aria-invalid'); }
+  function hide() {
+    const inside = panel.contains(document.activeElement);
+    panel.hidden = true; chip = null; waiting = null;
+    $('newChipLive').textContent = '';
+    if (inside) $('main').focus({ preventScroll: true });
+  }
+  function open(next) {
+    const other = chip && chip.card !== next.card && name.value.trim();
+    chip = next; waiting = null;
+    // A name typed for one chip must never be saved on another.
+    form.reset(); form.hidden = false; add.disabled = false; invalid(false);
+    form.append(close); close.textContent = 'Not now';
+    text.textContent = 'This chip has no player yet. Enter a name to add one.';
+    say(other ? 'A different chip was tapped. Enter the name for this one.' : '');
+    panel.hidden = false;
+    $('newChipLive').textContent = 'New chip scanned. You can add its player at the top of the page.';
+    // Ready to type, unless the facilitator is busy with something else.
+    if (document.activeElement === document.body && !document.querySelector('dialog[open]')) name.focus();
+  }
+  source.watchNewChip((next) => {
+    if (saving) return;
+    if (next) {
+      if (chip && !panel.hidden && !form.hidden && chip.card === next.card) { chip = next; add.disabled = false; say(''); }
+      else open(next);
+    } else if (chip && !form.hidden) {
+      if (!name.value.trim()) return hide();
+      add.disabled = true;
+      say('This scan is no longer active. Tap the chip on the console again.', 'err');
+    }
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (saving || !chip || add.disabled) return;
+    const player = name.value.trim();
+    if (!/^[a-zA-Z0-9 ._'-]{1,18}$/.test(player) || !/[a-zA-Z0-9]/.test(player)) {
+      invalid(true); name.focus();
+      return say(player ? "Use English letters, numbers, spaces and . _ ' - only." : 'Enter a name first.', 'err');
+    }
+    invalid(false);
+    saving = add.disabled = close.disabled = true;
+    say('Adding the player…');
+    try {
+      const done = await source.register({ card: chip.card, name: player, level: Number(level.value) });
+      waiting = { name: player, revision: done.revision || 0 };
+      form.hidden = true;
+      msg.after(close); close.textContent = 'Close';
+      text.textContent = `${player} was added.`;
+      say(waiting.revision ? 'Updating the console…' : `Ask ${player} to tap the chip again to play.`);
+      $('newChipLive').textContent = '';
+      panel.tabIndex = -1; panel.focus({ preventScroll: true });
+    } catch (err) {
+      say(err.status === 403 ? 'You do not have permission to add players.' : err.status ? err.message
+        : 'Could not save the player. Check the internet connection and try again.', 'err');
+      add.disabled = false;
+    }
+    saving = close.disabled = false;
+  });
+  close.addEventListener('click', hide);
+  panel.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !saving) hide(); });
+  return {
+    onMessage(m) {
+      if (!waiting) return;
+      if (m.type === 'state' && waiting.revision && m.revision >= waiting.revision) {
+        waiting.revision = 0;
+        say(`Ask ${waiting.name} to tap the chip again to play.`);
+      }
+      if (m.type === 'event' && m.event === 'PLAYER_IDENTIFIED') hide();
+    }
+  };
+}
+
 /* ---------- 7. Decor: star field (generated, so the HTML stays small) ---------- */
 function drawStars() {
   const svg = document.getElementById('stars');
@@ -1380,9 +1471,13 @@ function drawStars() {
   // Offline mode has no gateway, so no Firebase history to show.
   if (OFFLINE_LOCAL) document.getElementById('historyBtn').hidden = true;
   const recent = createRecentGames(sim ? async () => sim.hardware.recentGames() : fetchRecentGames);
+  // Only on Firebase Hosting (and in the simulation): the gateway and offline pages cannot add players here.
+  const cloud = window.EscapeCloud;
+  const newChip = sim ? createNewChip(sim.hardware)
+    : cloud ? createNewChip({ watchNewChip: cloud.watchNewChip, register: (p) => cloud.run({ op: 'register', ...p }) }) : null;
   const link = createConsoleLink({
     onOpen: dashboard.onOpen, onClose: dashboard.onClose,
-    onMessage: (msg) => { dashboard.onMessage(msg); recent.onMessage(msg); }
+    onMessage: (msg) => { dashboard.onMessage(msg); recent.onMessage(msg); if (newChip) newChip.onMessage(msg); }
   }, sim);
   dashboard.attach(link);
   if (sim) createSimPanel(sim);

@@ -11,6 +11,7 @@ internet: no laptop and no gateway. This is the default build (`ESCAPE_CLOUD`).
 | Live dashboard: Start, Pause, Resume | yes | yes |
 | Reset (always asks to confirm) | yes | yes |
 | Game history and statistics | yes | yes |
+| Add the player of an unregistered chip (dashboard) | yes | yes |
 | Players: new player + card, edit, disable, revoke, delete | – | yes |
 | Game timers | – | yes |
 | Console Wi-Fi | – | yes |
@@ -26,6 +27,16 @@ internet: no laptop and no gateway. This is the default build (`ESCAPE_CLOUD`).
   The console checks every command again.
 - Every action is in the audit log with the account that did it. With one shared
   facilitator account, the log shows "Facilitator", not which person.
+
+**New player from an unregistered chip:** before a game, the player taps a chip
+that has no player. The console shows *New chip · Ask the facilitator to add you*
+and nothing can be entered there. On the dashboard, *New chip scanned* opens for
+every signed-in facilitator and admin: enter a name, choose the difficulty and
+select *Add player*. When the page says so, the player taps the chip again to
+play. The scan is valid for 5 minutes; tapping the chip again renews it. The
+rules let a facilitator add only a new player with the chip the console just
+read, never change or delete an existing one. A chip of a disabled player is not
+offered: an admin enables that player in *Account & settings → Players*.
 
 **Player sign-in on the console:** with the website on Firebase Hosting the
 console screen asks for the player's chip. The chip-or-password choice (Jawad's

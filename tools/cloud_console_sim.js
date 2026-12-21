@@ -37,7 +37,11 @@ class CloudConsoleSim {
     }
     const d = this.dir(), id = d.cards?.[card], p = id && d.profiles?.[id];
     if (p && p.active) { Object.assign(this.game,{playerId:id, playerName:p.name}); this.event('PLAYER_IDENTIFIED'); }
-    else { Object.assign(this.game,{playerId:null, playerName:null}); this.event('CARD_UNKNOWN'); }
+    else {
+      Object.assign(this.game,{playerId:null, playerName:null});
+      this.event('CARD_UNKNOWN');
+      if (!id) this.fb.write('console/scan', {unknown:true, card, at:{'.sv':'timestamp'}});   // players::noteUnknown
+    }
     this.publish();
     return p && p.active ? 'identified' : 'unknown';
   }
@@ -61,6 +65,9 @@ class CloudConsoleSim {
       if (e.kind === 'command') this.command(key, e);
       else if (e.kind === 'request') this.request(key, e);
     }
+    const chip = this.fb.get('console/scan');          // players::expireUnknown
+    if (chip?.unknown && (this.game.state !== 'IDLE' || this.dir().cards?.[chip.card] || chip.at + 300000 < this.clock()))
+      this.fb.write('console/scan', null);
     this.publish();
     return Object.keys(inbox).length;
   }
@@ -127,7 +134,7 @@ class CloudConsoleSim {
       this.scan = {token:e.token, actor:e.by, target, card:'', duplicate:false};
       return out({ok:true});
     }
-    if (e.op === 'refresh') return out(admin ? {ok:true} : {error:'Admin required'});
+    if (e.op === 'refresh') return out(admin || e.role === 'facilitator' ? {ok:true} : {error:'Sign-in required'});
     return out({error:'Unknown request'});
   }
   // Offline events uploaded after reconnecting (offlineAuditEmit).
