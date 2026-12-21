@@ -18,3 +18,8 @@ backend/.env
 .vscode/
 ESP32/build_info.h
 ESP32/*/build_info.h
+
+# Firebase Hosting: account emails, written by backend/cloud_setup.js
+Website/site_config.js
+.firebase/
+.firebaserc

@@ -44,7 +44,7 @@
 #include "perf_metrics.h"     // DEBUG_MODE timings (no effect when DEBUG_MODE is 0)
 #include "session_id.h"
 
-#ifdef ESCAPE_GATEWAY
+#if defined(ESCAPE_GATEWAY) || defined(ESCAPE_CLOUD)
 #include "device_setup.h"
 #elif !defined(FIREBASE_API_KEY) || !defined(FIREBASE_USER_EMAIL) || !defined(FIREBASE_USER_PASSWORD) || !defined(FIREBASE_DATABASE_URL)
 #error "Add FIREBASE_API_KEY, FIREBASE_USER_EMAIL, FIREBASE_USER_PASSWORD and FIREBASE_DATABASE_URL to secrets_local.h (see secrets_local.example.h)."
@@ -96,7 +96,7 @@ inline State &state() { static State s; return s; }
 inline WiFiClientSecure &tls() { static WiFiClientSecure c; return c; }
 inline AsyncClientClass &client() { static AsyncClientClass c(tls()); return c; }
 inline UserAuth &userAuth() {
-#ifdef ESCAPE_GATEWAY
+#if defined(ESCAPE_GATEWAY) || defined(ESCAPE_CLOUD)
   static UserAuth u(FIREBASE_API_KEY, deviceSetup::identity.email, deviceSetup::identity.password);
 #else
   static UserAuth u(FIREBASE_API_KEY, FIREBASE_USER_EMAIL, FIREBASE_USER_PASSWORD);
@@ -334,6 +334,25 @@ inline bool firebaseSetJson(const String &path, const String &json, FirebaseDone
 #endif
   db().set<object_t>(client(), path, object_t(json.c_str()), onRequest, state().uid);
   return true;
+}
+
+/** Multi-path update (PATCH) at path: each key of the JSON object is a path
+ *  below it; a null value deletes. Used by the cloud link to send acks, the
+ *  console state and inbox deletions in one request. */
+inline bool firebaseUpdate(const String &path, const String &json, FirebaseDone done) {
+  using namespace firebase_link_detail;
+  if (path.isEmpty() || !beginRequest(done)) return false;
+#if FIREBASE_LOG > 1
+  Serial.printf("[FIREBASE] UPDATE %s\n", path.c_str());
+#endif
+  db().update<object_t>(client(), path, object_t(json.c_str()), onRequest, state().uid);
+  return true;
+}
+
+/** The signed-in Firebase account's uid ("" before sign-in). */
+inline String firebaseUid() {
+  using namespace firebase_link_detail;
+  return state().phase == Phase::READY ? app().getUid() : String();
 }
 
 /** Reads the value at path; done() gets it as JSON text ("null" if empty). */

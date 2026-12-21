@@ -43,7 +43,7 @@
 #include <esp_wifi.h>
 #include <esp_random.h>
 #include "secrets_local.h"
-#ifdef ESCAPE_GATEWAY
+#if defined(ESCAPE_GATEWAY) || defined(ESCAPE_CLOUD)
 #include "device_setup.h"
 #endif
 
@@ -191,7 +191,7 @@ inline void loadSaved() {
     x.prefs.getString("pass", x.saved.pass, sizeof(x.saved.pass));
     x.hasSaved = x.saved.ssid[0] != 0;
   }
-#ifdef ESCAPE_GATEWAY
+#if defined(ESCAPE_GATEWAY) || defined(ESCAPE_CLOUD)
   if (!x.hasSaved || digitalRead(0)==LOW) {
     // BOOT during startup selects only the pre-provisioned recovery network.
     // All actions still require live gateway authentication.
@@ -206,7 +206,7 @@ inline void loadSaved() {
     x.hasSaved = validSsid(x.saved.ssid) && strcmp(x.saved.ssid, "YOUR_WIFI_NAME") != 0;
   }
   #endif
-#if defined(LOCAL_WIFI_REVISION) && !defined(ESCAPE_GATEWAY)
+#if defined(LOCAL_WIFI_REVISION) && !defined(ESCAPE_GATEWAY) && !defined(ESCAPE_CLOUD)
   // Apply each local Wi-Fi revision once, even over a previous NVS network.
   // Commit it only on connection. Later settings changes still take priority.
   if (x.prefs.getUInt("localRev", 0) != LOCAL_WIFI_REVISION) {
@@ -225,7 +225,7 @@ inline void storeSaved(const Creds &c) {
   x.prefs.putString("ssid", c.ssid);
   x.prefs.putString("pass", c.pass);
   x.prefs.putBool("cfg", true);
-#if defined(LOCAL_WIFI_REVISION) && !defined(ESCAPE_GATEWAY)
+#if defined(LOCAL_WIFI_REVISION) && !defined(ESCAPE_GATEWAY) && !defined(ESCAPE_CLOUD)
   x.prefs.putUInt("localRev", LOCAL_WIFI_REVISION);
 #endif
 }
@@ -236,7 +236,7 @@ inline void eraseSaved() {
   x.prefs.remove("ssid");
   x.prefs.remove("pass");
   x.prefs.putBool("cfg", true);                    // do not fall back to the compiled defaults
-#if defined(LOCAL_WIFI_REVISION) && !defined(ESCAPE_GATEWAY)
+#if defined(LOCAL_WIFI_REVISION) && !defined(ESCAPE_GATEWAY) && !defined(ESCAPE_CLOUD)
   x.prefs.putUInt("localRev", LOCAL_WIFI_REVISION);
 #endif
 }
@@ -497,7 +497,7 @@ inline void wifiManagerLoop() {
   if (r.forget) {
     eraseSaved();
     if (!x.isTrying) { WiFi.disconnect(false, false); x.st = WifiState::NO_NETWORK; x.lastError = WifiError::NONE; parkRadio(); }
-#ifdef ESCAPE_GATEWAY
+#if defined(ESCAPE_GATEWAY) || defined(ESCAPE_CLOUD)
     x.isTrying=false;
     strlcpy(x.saved.ssid,deviceSetup::identity.ssid,sizeof(x.saved.ssid));
     strlcpy(x.saved.pass,deviceSetup::identity.psk,sizeof(x.saved.pass));
@@ -534,7 +534,7 @@ inline void wifiManagerLoop() {
           x.isTrying = false; memset(&x.trying, 0, sizeof(x.trying));
           x.change = WifiChange::SUCCESS;
           if (x.apActive) x.apStopAt = now + WIFI_AP_AFTER_SUCCESS_MS;
-#if defined(LOCAL_WIFI_REVISION) && !defined(ESCAPE_GATEWAY)
+#if defined(LOCAL_WIFI_REVISION) && !defined(ESCAPE_GATEWAY) && !defined(ESCAPE_CLOUD)
         } else if (x.prefs.getUInt("localRev", 0) != LOCAL_WIFI_REVISION) {
           storeSaved(x.saved);
 #endif

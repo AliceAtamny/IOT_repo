@@ -2,6 +2,7 @@
 #include "secure_link.h"
 #include "player_admin.h"
 #include "wifi_settings_web.h"
+inline bool offlineAuditEmit(JsonDocument &d) { return gateway::emit(d); }   // offline events -> gateway -> /audit
 #include "offline_mode.h"      // local dashboard, only while the gateway is unreachable
 
 namespace gateway {

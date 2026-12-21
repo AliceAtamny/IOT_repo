@@ -40,11 +40,14 @@ MODULE_FILES = ["web_server.h", "website_data.h", "wifi_manager.h", "ws_link.h",
                 "admin_auth.h", "touch_xpt2046.h", "ui_theme.h", "tft_keyboard.h", "wifi_settings_ui.h", "wifi_settings_web.h",
                 "player_model.h", "player_store.h", "player_admin.h", "player_touch.inc.h",
                 "admin_touch.inc.h", "account_touch.inc.h", "secure_link.h", "gateway_commands.h", "device_setup.h",
-                "offline_mode.h", "offline_screen.h", "session_id.h", "build_info.h"]
+                "offline_mode.h", "offline_screen.h", "session_id.h", "build_info.h", "cloud_commands.h"]
 # Jawad's hand-unit receiver, only for the console sketch: (sketch, copy name, source).
 EXTRA_FILES = [("ESP32/EscapeBoxConsole", n, "ESP32/HandReceiverTest/" + n)
                for n in ("HandReceiver.h", "HandReceiver.cpp", "HandLinkTracker.h", "HandLinkTracker.cpp", "common_types.h")]
 EXTRA_FILES.append(("ESP32/EscapeBoxConsole", "hand_link_protocol.h", "ESP32/hand_link_protocol.h"))
+
+# Used only when the site runs on Firebase Hosting (cloud.js, site_config.js).
+CLOUD_ONLY = {"cloud.js", "site_config.js", "site_config.example.js"}
 
 MIME = {
     ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -76,7 +79,9 @@ def c_array(data: bytes) -> str:
 
 
 def build_header() -> dict:
-    files = sorted(p for p in WEBSITE.rglob("*") if p.is_file() and not p.name.startswith("."))
+    # Files used only on Firebase Hosting are not stored on the console.
+    files = sorted(p for p in WEBSITE.rglob("*") if p.is_file() and not p.name.startswith(".")
+                   and p.name not in CLOUD_ONLY)
     if not (WEBSITE / "index.html") in files:
         sys.exit("ERROR: Website/index.html not found.")
     # index.html first, so WEB_INDEX is 0

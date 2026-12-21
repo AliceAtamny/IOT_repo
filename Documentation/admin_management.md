@@ -1,8 +1,12 @@
 # Administration and access control
 
 **Group 6 · IoT Escape Box** · how accounts, roles and the console are protected.
-This is the reference for the gateway build (`ESCAPE_GATEWAY`), the only build
-`EscapeBoxConsole` may use. Older documents that mention an admin PIN or
+> **The default is now the website on Firebase Hosting** ([website_hosting.md](website_hosting.md)):
+> always on, a shared facilitator password and an Admin button. This document
+> describes the alternative gateway build (`ESCAPE_GATEWAY`, laptop gateway),
+> with personal accounts and per-facilitator assignments.
+
+This is the reference for the gateway build (`ESCAPE_GATEWAY`). Older documents that mention an admin PIN or
 `X-Admin-Pin` describe a design that no longer exists.
 
 ## 1. How the parts trust each other

@@ -1,0 +1,215 @@
+// Website on Firebase Hosting (cloud mode), end to end without hardware or a
+// Firebase project: the real pages and Website/cloud.js in jsdom, an in-memory
+// Firebase (tools/fake_firebase.js) and a simulated console following
+// ESP32/cloud_commands.h (tools/cloud_console_sim.js).
+// The Firebase RULES are not evaluated here: see backend/test-rules-cloud.js.
+//   npm install --prefix tools/.web-test --ignore-scripts --no-save jsdom@27
+//   node --test tools/test_cloud.js
+'use strict';
+const {JSDOM} = (() => { try { return require('jsdom'); }
+  catch { return require(require('node:path').join(__dirname,'.web-test','node_modules','jsdom')); } })();
+const {readFileSync} = require('node:fs');
+const path = require('node:path');
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {createFakeFirebase} = require('./fake_firebase');
+const {CloudConsoleSim} = require('./cloud_console_sim');
+const page = name => readFileSync(path.join(__dirname,'..','Website',name),'utf8');
+const wait = (ms = 0) => new Promise(r => setTimeout(r, ms));
+const until = async (fn, ms = 3000) => { for (let i = 0; i < ms / 10; i++) { const v = await fn(); if (v) return v; await wait(10); } return fn(); };
+
+const USERS = {
+  adminuid: {email:'admin@test.example', password:'admin-pass'},
+  facuid: {email:'facilitator@test.example', password:'fac-pass'},
+  boxuid: {email:'console@test.example', password:'device-pass-123456'}
+};
+function world(t) {
+  let offset = 0;
+  const clock = () => Date.now() + offset;
+  const fb = createFakeFirebase({users:USERS, clock});
+  fb.write('access/users/adminuid', {role:'admin', active:true, name:'Admin'});
+  fb.write('access/users/facuid', {role:'facilitator', active:true, name:'Facilitator'});
+  fb.write('devices/boxuid', {active:true});
+  const sim = new CloudConsoleSim(fb, {clock});
+  sim.publish();
+  const loop = setInterval(() => sim.poll(), 15);
+  t.after(() => clearInterval(loop));
+  return {fb, sim, clock, advance: ms => { offset += ms; }};
+}
+async function open(t, w, name) {
+  const {window: win} = new JSDOM(page(name), {url:'https://escape-box.web.app/' + name, runScripts:'outside-only', pretendToBeVisual:true});
+  t.after(() => win.close());
+  win.firebase = w.fb.firebase;
+  win.ESCAPE_SITE = {facilitatorEmail:USERS.facuid.email, adminEmail:USERS.adminuid.email};
+  win.structuredClone = structuredClone;
+  win.confirm = () => true;
+  win.alert = () => {};
+  if (!win.crypto?.getRandomValues) Object.defineProperty(win,'crypto',{value:require('node:crypto').webcrypto});
+  win.HTMLDialogElement && (win.HTMLDialogElement.prototype.showModal ||= function () { this.open = true; });
+  win.HTMLDialogElement && (win.HTMLDialogElement.prototype.close ||= function (v) { this.open = false; if (v !== undefined) this.returnValue = v; this.dispatchEvent(new win.Event('close')); });
+  win.SVGElement && (win.SVGElement.prototype.getBoundingClientRect ||= () => ({left:0,top:0,width:640,height:220}));
+  win.eval(page('cloud.js'));
+  win.eval(page(name === 'settings.html' ? 'settings.js' : 'script.js'));
+  await wait(20);
+  const $ = id => win.document.getElementById(id);
+  const tabs = () => [...win.document.querySelectorAll('[data-tab]')].filter(x => !x.hidden).map(x => x.dataset.tab);
+  return {win, $, tabs, cloud: win.EscapeCloud};
+}
+function answerPassword(win, password) {
+  const dialog = win.document.getElementById('reauthDialog');
+  dialog.showModal = function () {
+    this.open = true;
+    setTimeout(() => {
+      win.document.getElementById('reauthPassword').value = password;
+      this.returnValue = 'ok'; this.open = false;
+      this.dispatchEvent(new win.Event('close'));
+    }, 0);
+  };
+}
+
+test('sign-in page: facilitator password, Admin button, switch to admin, sign out', async t => {
+  const w = world(t);
+  const s = await open(t, w, 'settings.html');
+  assert.ok(s.cloud, 'cloud mode detected on Firebase Hosting');
+  assert.equal(s.$('login').hidden, false);
+  assert.equal(s.$('emailField').hidden, true);                  // password only
+  assert.equal(s.$('adminLogin').hidden, false);
+  s.$('password').value = 'wrong';
+  s.$('login').querySelector('.btn-start').click();
+  await until(() => /Wrong password/.test(s.$('loginMsg').textContent));
+  assert.match(s.$('loginMsg').textContent, /Wrong password/);
+  s.$('password').value = 'fac-pass';
+  s.$('login').querySelector('.btn-start').click();
+  await until(() => !s.$('account').hidden);
+  assert.equal(s.$('title').textContent, 'Facilitator panel');
+  assert.deepEqual(s.tabs(), ['history']);
+  assert.equal(s.$('switchAdmin').hidden, false);
+  assert.equal(s.$('password').value, '');                       // never kept in the page
+  answerPassword(s.win, 'admin-pass');
+  s.$('switchAdmin').click();
+  await until(() => s.$('title').textContent === 'Admin panel');
+  assert.deepEqual(s.tabs(), ['players','history','game','wifi','audit']);   // no account management: two shared accounts
+  assert.equal(s.$('switchAdmin').hidden, true);
+  assert.equal(s.$('cloudAccounts').hidden, false);
+  // Admin stays signed in on this browser until Sign out (a reload keeps it).
+  const again = await open(t, w, 'settings.html');
+  await until(() => !again.$('account').hidden);
+  assert.equal(again.$('title').textContent, 'Admin panel');
+  s.$('resetFacilitator').click();
+  await until(() => w.fb.auth.resets.length);
+  assert.deepEqual(w.fb.auth.resets, [USERS.facuid.email]);
+  const before = Object.values(w.fb.get('audit') || {}).filter(a => a.op === 'logout').length;
+  s.$('logout').click();
+  await until(() => !w.fb.auth.currentUser);
+  assert.equal(w.fb.auth.currentUser, null);
+  assert.equal(Object.values(w.fb.get('audit') || {}).filter(a => a.op === 'logout').length, before + 1);
+});
+
+test('admin and facilitator operations through Firebase and the console', async t => {
+  const w = world(t);
+  const s = await open(t, w, 'settings.html');
+  const cloud = s.cloud;
+  await cloud.signIn(USERS.facuid.email, 'fac-pass');
+  for (const op of ['settingsSave','historyDelete','audit','scan','create','wifiStatus','wifiConnect','users','settings'])
+    await assert.rejects(cloud.run({op, confirm:true}), {status:403}, op);
+  assert.equal((await cloud.run({op:'players'})).players.length, 0);
+  await cloud.signIn(USERS.adminuid.email, 'admin-pass');
+  // New player: the card comes from the console's reader, never from the page.
+  assert.equal((await cloud.run({op:'scan', id:''})).ok, true);
+  assert.equal(w.sim.tapCard('04A1B2C3'), 'captured');
+  assert.equal((await cloud.run({op:'scanStatus'})).captured, true);
+  assert.equal((await cloud.run({op:'create', name:'Dana', level:1, version:0})).ok, true);
+  const dir = w.fb.get('playerDirectory');
+  const dana = Object.keys(dir.profiles)[0];
+  assert.equal(dir.cards['04A1B2C3'], dana);
+  assert.equal(dir.revision, 1);
+  assert.equal(w.fb.get('console/scan'), null);                 // scan closed after saving
+  await cloud.run({op:'scan', id:''}); w.sim.tapCard('04A1B2C3');
+  assert.equal((await cloud.run({op:'scanStatus'})).duplicate, true);
+  await assert.rejects(cloud.run({op:'create', name:'Copy', level:1, version:1}), {status:400});
+  await cloud.run({op:'cancelScan'});
+  await assert.rejects(cloud.run({op:'disable', id:dana, version:0, confirm:true}), {status:409});   // stale version
+  assert.equal((await cloud.run({op:'disable', id:dana, version:1, confirm:true})).ok, true);
+  assert.equal(w.fb.get('playerDirectory').profiles[dana].active, false);
+  await cloud.run({op:'enable', id:dana, version:2, confirm:true});
+  // Timers, Wi-Fi, history.
+  await assert.rejects(cloud.run({op:'settingsSave', standard:200, advanced:150, expert:100, version:0}), {status:400});
+  assert.equal((await cloud.run({op:'settingsSave', standard:200, advanced:150, expert:100, version:0, confirm:true})).ok, true);
+  assert.equal(w.fb.get('gameSettings').version, 1);
+  assert.equal((await cloud.run({op:'wifiStatus'})).ssid, 'SimNet');
+  await assert.rejects(cloud.run({op:'wifiConnect', ssid:'Lab', password:'12345678'}), {status:400});
+  assert.equal((await cloud.run({op:'wifiConnect', ssid:'Lab', password:'12345678', confirm:true})).ok, true);
+  assert.equal(w.sim.wifi.ssid, 'Lab');
+  assert.equal(w.fb.get('console/inbox'), null);                // read once, then deleted
+  assert.equal(w.fb.get('console/outbox'), null);               // each reply removed after reading
+  w.fb.write('sessions/S-0A1B2C3D-000001', {sessionId:'S-0A1B2C3D-000001', playerId:dana, playerName:'Dana', result:'SUCCESS',
+    durationSec:90, moves:20, wallHits:2, pauses:0, level:1, mazeSize:5, puzzle:'maze', mode:'movement', endedAt:w.clock()});
+  await cloud.signIn(USERS.facuid.email, 'fac-pass');
+  assert.equal((await cloud.run({op:'history'})).sessions.length, 1);
+  assert.equal((await cloud.run({op:'historyStats'})).totalGames, 1);
+  await cloud.signIn(USERS.adminuid.email, 'admin-pass');
+  assert.equal((await cloud.run({op:'historyDelete', sessionId:'S-0A1B2C3D-000001', confirm:true})).ok, true);
+  assert.equal(w.fb.get('sessions'), null);
+  assert(w.fb.get('sessionTombstones/S-0A1B2C3D-000001'));
+  // Audit: newest first, paged, never an email, password or card number.
+  w.sim.uploadOfflineAudit([{kind:'code_wrong', cmd:'', ok:false}, {kind:'command', cmd:'RESET', ok:true}]);
+  const all = [];
+  for (let p = await cloud.run({op:'audit'}); ; p = await cloud.run({op:'audit', before:p.before})) { all.push(...p.entries); if (!p.before) break; }
+  const ops = all.map(a => a.op);
+  for (const op of ['login.ok','create','disable','enable','settingsSave','wifiConnect','historyDelete','offline.command'])
+    assert(ops.includes(op), 'audit has ' + op);
+  assert.equal(new Set(all.map(a => a.key)).size, all.length);                    // no page overlap
+  assert(all.every((a, i) => i === 0 || all[i - 1].at >= a.at));                  // newest first
+  assert(!/test\.example|pass|04A1B2C3/.test(JSON.stringify(all)));
+});
+
+test('live game control through Firebase: facilitator runs games, reset confirmation, stale commands refused', async t => {
+  const w = world(t);
+  w.fb.write('playerDirectory', {revision:1, profiles:{'P-AAAAAAAAAAAAAAAAAAAA':{name:'Dana', active:true, difficulty:1}},
+    cards:{'04A1B2C3':'P-AAAAAAAAAAAAAAAAAAAA'}});
+  const s = await open(t, w, 'settings.html');
+  await s.cloud.signIn(USERS.facuid.email, 'fac-pass');
+  const msgs = [];
+  let opened = 0;
+  const link = s.cloud.consoleLink({onOpen: () => opened++, onClose: () => {}, onMessage: m => msgs.push(m)});
+  await until(() => opened);
+  assert.equal(link.isOpen(), true);
+  w.sim.tapCard('04A1B2C3');
+  await until(() => msgs.some(m => m.type === 'state' && m.playerId === 'P-AAAAAAAAAAAAAAAAAAAA'));
+  assert(msgs.some(m => m.type === 'event' && m.event === 'PLAYER_IDENTIFIED'));
+  const ack = async (cmd, extra = {}) => {
+    const id = 100 + msgs.length;
+    await wait(40);                                          // the console's latest state has reached the page
+    link.send({type:'command', cmd, id, ...extra});
+    return until(() => msgs.find(m => m.type === 'ack' && m.id === id));
+  };
+  assert.equal((await ack('START')).ok, true);
+  assert.equal(w.sim.game.state, 'RUNNING');
+  assert.equal((await ack('PAUSE')).ok, true);
+  assert.equal((await ack('RESET')).reason, 'ACCESS_DENIED');           // no confirmation
+  assert.equal(w.sim.game.state, 'PAUSED');
+  assert.equal((await ack('RESET', {confirm:true})).ok, true);
+  assert.equal(w.sim.game.state, 'IDLE');
+  assert.equal((await ack('START')).reason, 'ACCESS_DENIED');           // facilitator, nobody identified
+  // A command written long ago (console was off) never runs later.
+  const ref = w.fb.ref('console/inbox').push();
+  await ref.set({kind:'command', cmd:'START', id:999, by:'facuid', role:'facilitator', at:w.clock() - 60000, scope:'', session:''});
+  await until(() => !w.fb.get('console/inbox'));
+  assert.equal(w.fb.get('console/outbox/' + ref.key).reason, 'EXPIRED');
+  // Every command's outcome is in the audit log.
+  const audit = Object.values(w.fb.get('audit'));
+  assert(audit.some(a => a.op === 'START' && a.status === 'applied' && a.uid === 'facuid'));
+  assert(audit.some(a => a.op === 'RESET' && a.status === 'denied' && a.reason === 'ACCESS_DENIED'));
+});
+
+test('dashboard page: signed-in facilitator sees the console state from Firebase', async t => {
+  const w = world(t);
+  w.fb.write('playerDirectory', {revision:1, profiles:{'P-AAAAAAAAAAAAAAAAAAAA':{name:'Dana', active:true, difficulty:1}},
+    cards:{'04A1B2C3':'P-AAAAAAAAAAAAAAAAAAAA'}});
+  await w.fb.auth.signInWithEmailAndPassword(USERS.facuid.email, 'fac-pass');
+  const d = await open(t, w, 'index.html');
+  await wait(150);
+  w.sim.tapCard('04A1B2C3');
+  await until(() => /Dana/.test(d.win.document.body.textContent));
+  assert.match(d.win.document.body.textContent, /Dana/);
+});

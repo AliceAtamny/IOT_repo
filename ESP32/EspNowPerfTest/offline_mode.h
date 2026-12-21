@@ -1,6 +1,6 @@
 /* =====================================================================
  * offline_mode.h · IoT Escape Box console · local dashboard while offline
- * Group 6 · used by gateway_commands.h (ESCAPE_GATEWAY builds)
+ * Group 6 · used by cloud_commands.h (ESCAPE_CLOUD) and gateway_commands.h (ESCAPE_GATEWAY)
  *
  * NORMAL OPERATION: nothing here runs. The console has no listener; browsers
  * reach it only through the gateway (secure_link.h).
@@ -48,7 +48,9 @@
 #define OFFLINE_LEAVE_MS 10000        // gateway back this long (and no game) -> normal mode
 #endif
 #ifndef OFFLINE_ORIGIN
-#ifdef ADMIN_ORIGIN
+#if defined(ESCAPE_CLOUD) && defined(SITE_URL)
+#define OFFLINE_ORIGIN SITE_URL               // the website on Firebase Hosting
+#elif defined(ADMIN_ORIGIN)
 #define OFFLINE_ORIGIN ADMIN_ORIGIN
 #else
 #define OFFLINE_ORIGIN ""
@@ -285,7 +287,7 @@ inline void offlineAuditUpload() {
     o["ok"] = e.ok != 0;
     if (e.atSec) o["at"] = (uint64_t)e.atSec * 1000ULL;
   }
-  if (gateway::emit(d)) lastSent = millis();
+  if (offlineAuditEmit(d)) lastSent = millis();     // defined by the transport (gateway or cloud)
 }
 /** The gateway stored the first n events: remove them from flash. */
 inline void offlineAuditSaved(uint32_t n) {

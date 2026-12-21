@@ -9,7 +9,8 @@
     "start": "node server.js",
     "check": "node config.js",
     "bootstrap": "node bootstrap.js",
-    "test": "node --test test-*.js"
+    "test": "node --test test-*.js",
+    "cloud-setup": "node cloud_setup.js"
   },
   "dependencies": {
     "firebase-admin": "^14.7.0",

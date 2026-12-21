@@ -323,7 +323,7 @@ test('real RTDB SDK, transactions and merged rules in a temporary local namespac
   const ns = 'demo-escape-'+randomUUID().slice(0,8);
   const loaded = await fetch('http://'+host+'/.settings/rules.json?ns='+ns,{
     method:'PUT',headers:{Authorization:'Bearer owner'},
-    body:JSON.stringify(require('../Documentation/firebase_rules.json'))
+    body:JSON.stringify(require('../Documentation/firebase_rules_gateway.json'))
   });
   assert.equal(loaded.status,200,await loaded.text());
   function as(uid) {

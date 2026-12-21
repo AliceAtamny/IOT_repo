@@ -47,7 +47,7 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
-#ifndef ESCAPE_GATEWAY
+#if !defined(ESCAPE_GATEWAY) && !defined(ESCAPE_CLOUD)
 #include <ESPAsyncWebServer.h>
 #include "web_server.h"
 #endif
@@ -183,8 +183,10 @@ inline void fillState(JsonDocument &doc, const ConsoleState &s) {
 
 } // namespace ws_link_detail
 
-#ifdef ESCAPE_GATEWAY
-#include "gateway_commands.h"
+#if defined(ESCAPE_CLOUD)
+#include "cloud_commands.h"      // website on Firebase Hosting: commands through the database
+#elif defined(ESCAPE_GATEWAY)
+#include "gateway_commands.h"    // website through the laptop gateway
 #else
 // Standalone protocol test sketches only, never started by EscapeBoxConsole.
 namespace ws_link_detail {
@@ -416,5 +418,5 @@ inline void webSocketLoop(const ConsoleState &s) {
 /** Number of connected browsers (for Serial status lines). */
 inline size_t wsClientCount() { return ws_link_detail::state().started ? ws_link_detail::socket().count() : 0; }
 
-#endif  // ESCAPE_GATEWAY
+#endif  // ESCAPE_CLOUD / ESCAPE_GATEWAY
 #endif  // WS_LINK_H

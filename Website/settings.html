@@ -14,16 +14,18 @@
   <header class="row">
     <div class="brand"><p class="eyebrow">IoT Escape Box</p><h1 id="title">Account &amp; settings</h1></div>
     <a class="back" id="dashboard" href="./" hidden>Mission Control →</a>
+    <button class="btn btn-ghost" id="switchAdmin" hidden>Switch to admin</button>
     <button class="btn btn-ghost" id="logout" hidden>Sign out</button>
   </header>
 
   <section id="lock" class="panel" aria-labelledby="loginTitle">
     <h2 id="loginTitle">Sign in</h2>
     <form id="login" method="post" hidden>
-      <label class="field">Email<input id="email" type="email" maxlength="63" autocomplete="username" required></label>
+      <label class="field" id="emailField">Email<input id="email" type="email" maxlength="63" autocomplete="username" required></label>
       <label class="field">Password<input id="password" type="password" autocomplete="current-password" required></label>
       <div class="row">
         <button class="btn btn-start">Sign in</button>
+        <button class="btn btn-ghost" type="button" id="adminLogin" hidden>Admin</button>
         <button class="btn btn-ghost" type="button" id="reset">Set or reset password</button>
       </div>
       <p class="note">First visit? Enter your email and select Set or reset password.</p>
@@ -144,6 +146,14 @@
         </div>
         <button class="btn btn-start">Save time limits</button>
       </form>
+      <div id="cloudAccounts" hidden>
+        <h3>Passwords</h3>
+        <p class="note">Sends a link to set a new password to the account's email address.</p>
+        <div class="row">
+          <button class="btn btn-ghost" type="button" id="resetFacilitator">Facilitator password link</button>
+          <button class="btn btn-ghost" type="button" id="resetAdmin">Admin password link</button>
+        </div>
+      </div>
     </section>
 
     <section class="panel" id="wifi" aria-labelledby="wifiTitle" hidden>
@@ -203,6 +213,15 @@
     </div>
   </form>
 </dialog>
+<!-- Firebase Hosting only: the SDK and this project's settings come from the
+     site itself (/__/firebase/...). Elsewhere these files do not exist and the
+     page works without them. -->
+<script src="/__/firebase/8.10.1/firebase-app.js"></script>
+<script src="/__/firebase/8.10.1/firebase-auth.js"></script>
+<script src="/__/firebase/8.10.1/firebase-database.js"></script>
+<script src="/__/firebase/init.js"></script>
+<script src="site_config.js"></script>
+<script src="cloud.js"></script>
 <script src="settings.js"></script>
 </body>
 </html>

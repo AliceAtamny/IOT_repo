@@ -1,10 +1,12 @@
 /* =====================================================================
  * EscapeBoxConsole.ino · Group 6 · the console firmware
  *
- * PRODUCTION BUILD: ESCAPE_GATEWAY must stay defined. Browsers and the
- * touchscreen reach the console only through the authenticated HTTPS gateway
- * (backend/); the console itself has no open listener. Roles and scopes are
- * checked by the gateway and again here (admin_auth.h, gateway_commands.h).
+ * PRODUCTION BUILD: ESCAPE_CLOUD (default). The website runs on Firebase
+ * Hosting and works whenever the console is online; it sends commands through
+ * the Realtime Database (cloud_commands.h). Firebase rules decide who may write
+ * a command (facilitator or admin sign-in) and the console checks each one
+ * again (admin_auth.h). The console has no open listener on the network.
+ * Alternative: ESCAPE_GATEWAY (website through the laptop gateway, backend/).
  * Offline: an access point + a code shown only on this screen (offline_mode.h).
  * Provisioning over USB: tools/provision_device.py. See
  * Documentation/admin_management.md.
@@ -14,7 +16,9 @@
  * BEFORE COMPILING (from the repo root):  python3 tools/build_website.py
  * Tools -> Partition Scheme -> "Minimal SPIFFS (1.9MB APP with OTA)".
  * ===================================================================== */
-#define ESCAPE_GATEWAY 1
+#if !defined(ESCAPE_GATEWAY) && !defined(ESCAPE_CLOUD)
+#define ESCAPE_CLOUD 1                       // website on Firebase Hosting (set ESCAPE_GATEWAY instead for the laptop gateway)
+#endif
 /* ---------- DEVELOPER PERFORMANCE MEASUREMENTS (mentor feedback) ----------
  * 1 = measure real response times and print them to the Serial Monitor only
  *     (keys: p = report, x = reset). Nothing changes on the display, the
@@ -52,8 +56,11 @@
 #define BUILD_COMMIT "unknown (run tools/build_website.py)"
 #endif
 
-#ifndef ESCAPE_GATEWAY
-#error "EscapeBoxConsole must be built with ESCAPE_GATEWAY (authenticated gateway mode)."
+#if !defined(ESCAPE_GATEWAY) && !defined(ESCAPE_CLOUD)
+#error "EscapeBoxConsole must be built with ESCAPE_CLOUD or ESCAPE_GATEWAY (authenticated modes only)."
+#endif
+#if defined(ESCAPE_GATEWAY) && defined(ESCAPE_CLOUD)
+#error "Choose one: ESCAPE_CLOUD or ESCAPE_GATEWAY."
 #endif
 
 /* Serial test keys that move the robot, press the hand button or fake the
@@ -241,7 +248,11 @@ void drawLinks() {
   if (offlineActive()) {
     snprintf(text, sizeof(text), "OFFLINE - local access: hold BOOT (%u)", offlineDashboards());
   } else if (isWiFiConnected()) {
+#ifdef ESCAPE_CLOUD
+    snprintf(text, sizeof(text), "Website %s", firebaseConnected() ? "online" : "connecting...");
+#else
     snprintf(text, sizeof(text), "%s  Cloud %s", ADMIN_HOST, firebaseConnected() ? "OK" : "offline");
+#endif
   } else {
     snprintf(text, sizeof(text), "WiFi not connected");
   }
@@ -735,10 +746,15 @@ void loop() {
   // Firebase work (TLS connect, sign-in, uploads) can hold loop() for seconds,
   // so it runs only between games: the upload starts as soon as a game ENDs
   // and is retried every 5 s while idle. Gameplay itself never waits for it.
+#ifdef ESCAPE_CLOUD
+  firebaseLoop();                                      // website commands arrive through Firebase, also mid-game
+  if (!gameActive) resultsLoop();
+#else
   if (!gameActive) {
     firebaseLoop();
     resultsLoop();
   }
+#endif
   if (firebaseConnected() != game.firebaseConnected) {   // protocol §6 (b)
     game.firebaseConnected = firebaseConnected();
 #if DEBUG_MODE
@@ -749,8 +765,12 @@ void loop() {
   }
 
   players::reader=nfcOk;
+#ifdef ESCAPE_CLOUD
+  offlineLoop(game, cloudOnline(), gameActive);         // local dashboard only while Firebase is unreachable
+#else
   gatewayLoop(game);
   offlineLoop(game, gateway::open(), gameActive);       // local dashboard only while the gateway is unreachable
+#endif
   if (!gameActive) players::sync();
   if (game.state==GameState::IDLE && (identifiedVersion!=players::generation || players::scan.token))
     clearIdentification();
@@ -797,11 +817,16 @@ void loop() {
   } else if (wifiUi.active()) {
     if (wifiUi.loop(gameActive)) screenDirty = true;       // closed: redraw the game screen
   } else if (!gameActive) {
+#ifdef ESCAPE_CLOUD
+    // Administration is on the website. BOOT shows the offline access details.
+    if (bootButtonHeld() && offlineActive()) offlineScreen.open();
+#else
     if (wifiUi.longPressed()) wifiUi.open(false);          // gateway requires sign-in
     else if (bootButtonHeld()) {                           // physical access
       if (offlineActive()) offlineScreen.open();           // offline: local access details
       else wifiUi.open(true);                              // online: setup mode
     }
+#endif
   }
   if (!wifiUi.active() && !offlineScreen.active()) displayLoop();
 

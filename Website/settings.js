@@ -5,6 +5,8 @@
   const $ = id => document.getElementById(id);
   const tabs = [...document.querySelectorAll('[data-tab]')];
   const secure = location.protocol === 'https:';
+  // Firebase Hosting: Firebase directly (cloud.js), facilitator + Admin button.
+  const cloud = window.EscapeCloud || null;
   const channel = secure && 'BroadcastChannel' in window ? new BroadcastChannel('escape-access') : null;
   let user, section, busy = false, verifying = false;
   let directory, accounts, settings, scan, scanTimer, wifiTimer, networkTimer;
@@ -29,7 +31,21 @@
   window.addEventListener('pageshow', e => { if (e.persisted) leave(); });
   window.addEventListener('pagehide', clearFields);
 
+  // Cloud mode: the same requests, answered by Firebase instead of the gateway.
+  async function cloudPost(path, data) {
+    try {
+      if (path === 'login') return await cloud.signIn(data.email, data.password);
+      if (path === 'logout') { await cloud.signOut(); return { ok: true }; }
+      if (path === 'reset') { await cloud.sendResetLink(data.email).catch(() => {}); return { ok: true }; }
+      if (path === 'action') return await cloud.run(data);
+      throw new Error('Unknown request');
+    } catch (e) {
+      if (e.status === 401 && user) leave();
+      throw e;
+    }
+  }
   async function post(path, data) {
+    if (cloud) return cloudPost(path, data);
     if (!secure) throw new Error('Open the HTTPS site to sign in.');
     const res = await fetch('/api/' + path, {
       method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
@@ -41,8 +57,9 @@
     return body;
   }
   // Sensitive admin changes need the password entered in the last 5 minutes.
-  function askPassword() {
+  function askPassword(title = 'Confirm with your password') {
     const dialog = $('reauthDialog'), input = $('reauthPassword');
+    $('reauthTitle').textContent = title;
     return new Promise(resolve => {
       input.value = '';
       dialog.returnValue = '';
@@ -74,6 +91,7 @@
   }
   async function authenticate(e) {
     e.preventDefault();
+    if (cloud) $('email').value = e.target === $('adminLogin') ? cloud.adminEmail : cloud.facilitatorEmail;
     if (!$('email').reportValidity()) return;
     $('login').inert = true;
     message('loginMsg', 'Please wait…');
@@ -94,6 +112,20 @@
   }
   $('login').onsubmit = authenticate;
   $('reset').onclick = authenticate;
+  $('adminLogin').onclick = e => { if ($('password').reportValidity()) authenticate(e); };
+  // Facilitator -> admin without signing out first: asks for the admin password.
+  $('switchAdmin').onclick = async () => {
+    const password = await askPassword('Admin password');
+    if (!password) return;
+    task(async () => {
+      const account = await post('login', { email: cloud.adminEmail, password });
+      channel?.postMessage('changed');
+      enter(account);
+      return 'Admin mode. It stays on in this browser until you sign out.';
+    });
+  };
+  $('resetFacilitator').onclick = () => task(() => sendLink(cloud.facilitatorEmail));
+  $('resetAdmin').onclick = () => task(() => sendLink(cloud.adminEmail));
   $('logout').onclick = async () => {
     $('account').hidden = true;
     clearFields();
@@ -113,11 +145,13 @@
     $('account').hidden = $('logout').hidden = false;
     $('dashboard').hidden = !can('sessions');
     $('title').textContent = admin ? 'Admin panel' : player ? 'My account' : 'Facilitator panel';
+    $('switchAdmin').hidden = !cloud || admin;
+    $('cloudAccounts').hidden = !cloud || !admin;
     $('identity').textContent = user.name || user.email || user.uid;
     $('playersTitle').textContent = player ? 'My profile' : admin ? 'Players' : 'Assigned players';
     $('historyLabel').hidden = player;
     const access = {
-      players: player || can('players'), users: admin, history: player || can('sessions'),
+      players: player || can('players'), users: admin && !cloud, history: player || can('sessions'),
       game: admin, wifi: admin, audit: admin
     };
     for (const button of tabs) {
@@ -710,7 +744,20 @@
     });
   };
 
-  if (!secure) {
+  if (cloud) {                                     // Firebase Hosting
+    $('emailField').hidden = true;
+    $('email').required = false;
+    $('reset').hidden = true;
+    $('adminLogin').hidden = false;
+    $('login').querySelector('.btn-start').textContent = 'Facilitator sign-in';
+    $('loginTitle').textContent = 'Sign in';
+    $('login').querySelector('.note').textContent = 'Facilitators: enter the facilitator password. Admins: enter the admin password and select Admin.';
+    cloud.ready().then(() => api('me')).then(enter).catch(() => {
+      $('login').hidden = false;
+      message('loginMsg');
+      $('password').focus();
+    });
+  } else if (!secure) {
     message('loginMsg', 'Open the secure HTTPS gateway to access your account. Sign-in is unavailable on this page.', 'warn');
   } else {
     api('me').then(enter).catch(() => {

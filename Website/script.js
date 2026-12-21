@@ -397,6 +397,8 @@ function createSimulatedConsole(maze) {
  *     the page shows "Disconnected" instead of frozen data, and reconnects
  *   - each attempt has a number; callbacks of an old socket are ignored */
 function createConsoleLink(handlers, sim) {
+  // Firebase Hosting: the console is reached through the Realtime Database (cloud.js).
+  if (window.EscapeCloud && !CONFIG.SIMULATION) return window.EscapeCloud.consoleLink(handlers);
   let conn = null, open = false, attempt = 0, lastRx = 0;
   const wsUrl = (OFFLINE_LOCAL ? 'ws://' : 'wss://') + CONSOLE_HOST + CONFIG.WS_PATH;
   let offlineNoticeShown = false;
@@ -1132,7 +1134,12 @@ function drawStars() {
 
 /* ---------- 8. Boot ---------- */
 (async function boot() {
-  if (OFFLINE_LOCAL) {
+  if (window.EscapeCloud && !CONFIG.SIMULATION) {        // Firebase Hosting: facilitator or admin sign-in
+    try {
+      await window.EscapeCloud.ready();
+      await window.EscapeCloud.account();
+    } catch { return location.replace('settings.html'); }
+  } else if (OFFLINE_LOCAL) {
     const link = document.querySelector('a.settings-link');   // accounts need the gateway
     if (link) link.hidden = true;
   } else if (!CONFIG.SIMULATION) {
@@ -1180,7 +1187,7 @@ function drawStars() {
     }
   } else {
     document.getElementById('simBadge').hidden = true;
-    // A role change or sign-out in another tab invalidates this page, including its result snapshot.
+    // A sign-out or role change in another tab invalidates this page, including its result snapshot.
     if ('BroadcastChannel' in window) {
       const accounts = new BroadcastChannel('escape-access');
       accounts.onmessage = () => location.replace('settings.html');
