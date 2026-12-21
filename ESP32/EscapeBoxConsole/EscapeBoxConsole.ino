@@ -111,11 +111,7 @@ GameResult lastEndedResult = GameResult::NONE;
 char lastUnknownCard[24] = "";
 /* Before a game the player chooses how to log in: chip or username + password. */
 enum class LoginView : uint8_t { CHOICE, CHIP };
-#ifdef ESCAPE_CLOUD
-const LoginView FIRST_LOGIN_VIEW = LoginView::CHIP;     // password login needs the gateway's player accounts
-#else
 const LoginView FIRST_LOGIN_VIEW = LoginView::CHOICE;
-#endif
 LoginView loginView = FIRST_LOGIN_VIEW;
 bool manualLogin = false;                   // identified with a password: chips are ignored until Change player / Reset
 uint32_t unknownSeenAt = 0;                 // last read of a chip that is not a player
@@ -603,7 +599,7 @@ void identifyPlayer(const players::Profile &p, bool manual) {
   wsSendEvent("PLAYER_IDENTIFIED");
   sendState();
 }
-/* The gateway accepted the username and password of this profile. */
+/* The username and password of this profile were accepted. */
 void loginPlayer(const char *id) {
   if (game.state != GameState::IDLE || players::scan.token) return;
   const int i = players::cache.dir.find(id);

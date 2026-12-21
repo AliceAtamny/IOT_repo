@@ -45,6 +45,18 @@ class CloudConsoleSim {
     this.publish();
     return p && p.active ? 'identified' : 'unknown';
   }
+  // Password login on the touchscreen (player_login.inc.h, player_password.h).
+  passwordLogin(name, password) {
+    const [id, p] = Object.entries(this.dir().profiles || {}).find(([,x]) => x.name.toLowerCase() === name.toLowerCase()) || [];
+    if (!id) return 'UNKNOWN_PLAYER';
+    if (!p.active) return 'PLAYER_INACTIVE';
+    const login = this.fb.get('playerLogins/' + id);
+    if (!login) return 'NO_LOGIN';
+    const hash = require('node:crypto').pbkdf2Sync(password, Buffer.from(login.salt,'hex'), login.rounds, 32, 'sha256');
+    if (hash.toString('hex').toUpperCase() !== login.hash) return 'WRONG_PASSWORD';
+    Object.assign(this.game,{playerId:id, playerName:p.name}); this.event('PLAYER_IDENTIFIED'); this.publish();
+    return 'identified';
+  }
   endGame(result = 'SUCCESS') {
     Object.assign(this.game,{state:'ENDED', result, resultSaved:false});
     this.event(result === 'SUCCESS' ? 'GOAL_REACHED' : 'TIME_UP');

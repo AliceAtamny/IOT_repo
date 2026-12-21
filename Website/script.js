@@ -348,10 +348,26 @@ function createSimulatedConsole() {
 
   /* Inputs from the console's own hardware (RFID, ESP-NOW). Driven by SimPanel. */
   let onNewChip = () => {};
+  const passwords = {};                                // simulation only: kept in this page's memory
   const hardware = {
     /* An unregistered chip and its player, as watchNewChip() and `register` in cloud.js. */
     watchNewChip(cb) { onNewChip = cb; },
-    async register({ card, name }) { S.CARDS[card] = name; return { ok: true }; },
+    async register({ card, name, password }) {
+      if (Object.values(S.CARDS).some((n) => n.toLowerCase() === name.toLowerCase()))
+        throw Object.assign(new Error(`There is already a player called ${name}. Choose another name.`), { status: 409 });
+      S.CARDS[card] = name; passwords[card] = password;
+      return { ok: true };
+    },
+    /* The console's touchscreen login: username (the player's name) and password. */
+    passwordLogin(user, password) {
+      if (st.state !== 'IDLE') return 'Log in only before a game';
+      const card = Object.keys(S.CARDS).find((c) => S.CARDS[c].toLowerCase() === user.trim().toLowerCase());
+      if (!card) return 'Player not found';
+      if (!passwords[card]) return 'No password yet: use the card';
+      if (passwords[card] !== password) return 'Wrong password';
+      hardware.scanCard(card);
+      return `${S.CARDS[card]} logged in with the password`;
+    },
     scanCard(uid) {
       if (st.state !== 'IDLE') return 'ignored';       // cards are read only in IDLE
       const name = S.CARDS[uid];
@@ -1211,6 +1227,12 @@ function createSimPanel(sim) {
   const confirmBtn = document.getElementById('simConfirm');
   confirmBtn.addEventListener('click', () => say(hw.pressButton() ? 'Hand-module button pressed' : 'Button press ignored (only used in WAIT_READY)'));
 
+  document.getElementById('simLogin').addEventListener('click', () => {
+    const user = document.getElementById('simUser'), pass = document.getElementById('simPass');
+    say(hw.passwordLogin(user.value, pass.value));
+    pass.value = '';
+  });
+
   const showAutopilot = (on) => {
     auto.setAttribute('aria-pressed', String(on));
     auto.textContent = 'Autopilot: ' + (on ? 'on' : 'off');
@@ -1333,30 +1355,42 @@ async function fetchRecentGames() {
  * adds the player. Only signed-in staff get here, and the Firebase rules refuse
  * anyone else. The page stays usable, and nothing is lost by "Not now": tapping
  * the chip again brings the form back.
- * `source`: { watchNewChip(callback), register({card, name, level}) }. */
+ * `source`: { watchNewChip(callback), register({card, name, password, level}) }. */
 function createNewChip(source) {
   const $ = (id) => document.getElementById(id);
   const panel = $('newChip'), form = $('newChipForm'), text = $('newChipText'), msg = $('newChipMsg');
+  const pass = $('newChipPass'), show = $('newChipShow'), help = $('newChipPassHelp');
   const name = $('newChipName'), level = $('newChipLevel'), add = $('newChipAdd'), close = $('newChipClose');
   let chip = null;                     // {card, at} the form is for
   let saving = false, waiting = null;  // waiting: {name, revision} until the console has the new player
 
+  const ready = (player) => `To play, ${player} can tap the chip again, or choose Password on the console and use the name ${player}.`;
   function say(message, tone) { msg.dataset.tone = tone || ''; msg.textContent = message || ''; }
-  function invalid(on) { if (on) name.setAttribute('aria-invalid', 'true'); else name.removeAttribute('aria-invalid'); }
+  function invalid(field) {              // null: everything is fine
+    for (const f of [name, pass]) if (f === field) f.setAttribute('aria-invalid', 'true'); else f.removeAttribute('aria-invalid');
+    if (field) field.focus();
+  }
+  function reveal(on) {
+    pass.type = on ? 'text' : 'password';
+    show.textContent = on ? 'Hide' : 'Show';
+    show.setAttribute('aria-pressed', String(on));
+  }
+  show.addEventListener('click', () => reveal(pass.type === 'password'));
   function hide() {
     const inside = panel.contains(document.activeElement);
     panel.hidden = true; chip = null; waiting = null;
+    form.reset(); reveal(false);         // the password never stays in the page
     $('newChipLive').textContent = '';
     if (inside) $('main').focus({ preventScroll: true });
   }
   function open(next) {
-    const other = chip && chip.card !== next.card && name.value.trim();
+    const other = chip && chip.card !== next.card && (name.value.trim() || pass.value);
     chip = next; waiting = null;
     // A name typed for one chip must never be saved on another.
-    form.reset(); form.hidden = false; add.disabled = false; invalid(false);
+    form.reset(); reveal(false); form.hidden = help.hidden = false; add.disabled = false; invalid(null);
     form.append(close); close.textContent = 'Not now';
-    text.textContent = 'This chip has no player yet. Enter a name to add one.';
-    say(other ? 'A different chip was tapped. Enter the name for this one.' : '');
+    text.textContent = 'This chip has no player yet. Enter a name and a password to add one.';
+    say(other ? 'A different chip was tapped. Enter the name and password for this one.' : '');
     panel.hidden = false;
     $('newChipLive').textContent = 'New chip scanned. You can add its player at the top of the page.';
     // Bring the form into view, ready to type, also when the page is scrolled
@@ -1374,7 +1408,7 @@ function createNewChip(source) {
       if (chip && !panel.hidden && !form.hidden && chip.card === next.card) { chip = next; add.disabled = false; say(''); }
       else open(next);
     } else if (chip && !form.hidden) {
-      if (!name.value.trim()) return hide();
+      if (!name.value.trim() && !pass.value) return hide();
       add.disabled = true;
       say('This scan is no longer active. Tap the chip on the console again.', 'err');
     }
@@ -1384,19 +1418,25 @@ function createNewChip(source) {
     if (saving || !chip || add.disabled) return;
     const player = name.value.trim();
     if (!/^[a-zA-Z0-9 ._'-]{1,18}$/.test(player) || !/[a-zA-Z0-9]/.test(player)) {
-      invalid(true); name.focus();
+      invalid(name);
       return say(player ? "Use English letters, numbers, spaces and . _ ' - only." : 'Enter a name first.', 'err');
     }
-    invalid(false);
+    if (!/^[ -~]{4,32}$/.test(pass.value)) {
+      invalid(pass);
+      return say(!pass.value ? 'Enter a password for the player.' : pass.value.length < 4 ? 'The password needs at least 4 characters.'
+        : 'Use English letters, numbers and symbols only, up to 32 characters.', 'err');
+    }
+    invalid(null);
     saving = add.disabled = close.disabled = true;
     say('Adding the player…');
     try {
-      const done = await source.register({ card: chip.card, name: player, level: Number(level.value) });
+      const done = await source.register({ card: chip.card, name: player, password: pass.value, level: Number(level.value) });
       waiting = { name: player, revision: done.revision || 0 };
-      form.hidden = true;
+      form.reset(); reveal(false);
+      form.hidden = help.hidden = true;
       msg.after(close); close.textContent = 'Close';
       text.textContent = `${player} was added.`;
-      say(waiting.revision ? 'Updating the console…' : `Ask ${player} to tap the chip again to play.`);
+      say(waiting.revision ? 'Updating the console…' : ready(player));
       $('newChipLive').textContent = '';
       panel.tabIndex = -1; panel.focus({ preventScroll: true });
     } catch (err) {
@@ -1413,7 +1453,7 @@ function createNewChip(source) {
       if (!waiting) return;
       if (m.type === 'state' && waiting.revision && m.revision >= waiting.revision) {
         waiting.revision = 0;
-        say(`Ask ${waiting.name} to tap the chip again to play.`);
+        say(ready(waiting.name));
       }
       if (m.type === 'event' && m.event === 'PLAYER_IDENTIFIED') hide();
     }

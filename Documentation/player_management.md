@@ -32,6 +32,8 @@ The **username** is the player's name in `/playerDirectory` (upper/lower case ig
 | Name shared by several players | `NAME_NOT_UNIQUE` | Name used twice |
 | Profile or account inactive | `PLAYER_INACTIVE` | Player not active |
 
+**Website on Firebase Hosting (no gateway, `ESCAPE_CLOUD`):** the same screens. The password is the one entered in *New chip scanned* when the player was added, and the username is the name only (no email). The console reads the salted hash in `/playerLogins/<id>` and compares it itself (`ESP32/player_password.h`), so this needs the internet. Five wrong passwords in a row lock password login for a minute. The rest of this section is about the gateway.
+
 To add a player without a chip: *Players* → New player → name → **Create without card**. Then *Users* → new account with role Player linked to that profile, and *Send password link*. Until the player sets a password through that link, every password is wrong. The login only identifies the player: it opens no session and grants no rights. Attempts are limited (30 per minute per console, 8 per account in 5 minutes) and audited as `player.login.ok` / `player.login.fail`. The console names the reason on purpose, so someone standing at it can learn which player names exist.
 
 ## Data and consistency

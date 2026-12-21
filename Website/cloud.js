@@ -205,22 +205,36 @@
       onChange({ card: s.card, at: s.at });
     }, () => onChange(null));
   }
+  /* The password itself is never stored: only a salted PBKDF2-SHA256 hash, which
+   * only the console may read (ESP32/player_password.h checks it the same way). */
+  async function passwordRecord(password) {
+    const salt = crypto.getRandomValues(new Uint8Array(16)), rounds = 10000;
+    const toHex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+    const key = await crypto.subtle.importKey('raw', Uint8Array.from(password, c => c.charCodeAt(0)), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: rounds }, key, 256);
+    return { salt: toHex(salt), hash: toHex(new Uint8Array(bits)), rounds };
+  }
   /* The rules let a facilitator write exactly this: one new active player with
-   * the chip in /console/scan, and the next revision. Existing players cannot be
-   * changed, so this is an update of three paths, not of the whole directory. */
-  async function registerChip({ card, name, level }) {
+   * the chip in /console/scan, its password hash, and the next revision. Existing
+   * players cannot be changed, so these are single paths, not the whole directory. */
+  async function registerChip({ card, name, level, password }) {
     check(validName(name) && [1, 2, 3].includes(level), 'Invalid name or difficulty');
-    const id = 'P-' + hex(10);
+    check(typeof password === 'string' && /^[ -~]{4,32}$/.test(password), 'Use 4 to 32 English letters, numbers or symbols for the password');
+    const id = 'P-' + hex(10), login = await passwordRecord(password);
     for (let attempt = 1; ; attempt++) {
       const s = await read('console/scan');
       if (!isNewChip(s) || s.card !== card) fail(409, 'This chip scan has expired. Tap the chip on the console again.');
       const dir = (await read('playerDirectory')) || {};
       if (dir.cards && dir.cards[card]) fail(409, 'This chip already belongs to a player.');
       if (Object.keys(dir.profiles || {}).length >= 16) fail(409, 'The player list is full (16). An admin can delete a player.');
+      // The name is the username on the console, so it must be unique.
+      if (Object.values(dir.profiles || {}).some(p => p.name.toLowerCase() === name.toLowerCase()))
+        fail(409, `There is already a player called ${name}. Choose another name.`);
       const revision = (dir.revision || 0) + 1;
       try {
-        await db.ref('playerDirectory').update({
-          ['profiles/' + id]: { name, active: true, difficulty: level }, ['cards/' + card]: id, revision
+        await db.ref().update({
+          ['playerDirectory/profiles/' + id]: { name, active: true, difficulty: level },
+          ['playerDirectory/cards/' + card]: id, 'playerDirectory/revision': revision, ['playerLogins/' + id]: login
         });
       } catch (e) {
         // Someone else saved in between: the revision moved on, so read again.
@@ -394,6 +408,7 @@
         await change(db.ref('playerDirectory'), dir => applyProfile(dir, b, card, id));
       } catch (e) { await audit(op, id, 'failed'); throw e; }
       await audit(op, id, 'applied');
+      if (op === 'delete') db.ref('playerLogins/' + id).remove().catch(() => {});
       if (card) { const job = scan; scan = null; await request('cancelScan', { token: job.token }).catch(() => {}); }
       request('refresh').catch(() => {});              // the console reloads the directory now, not in 30 s
       return { ok: true };

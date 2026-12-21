@@ -108,7 +108,20 @@ test('cloud-mode rules: facilitator, admin, console, strangers', {skip:!host}, a
   await denied(fac.ref('playerDirectory').update({...add(), ['profiles/' + M]:row}));      // a second player
   await denied(fac.ref('playerDirectory').update({['profiles/' + N]:row, revision:2}));    // a player without the chip
   await denied(fac.ref('playerDirectory/revision').set(2));
-  await ok(fac.ref('playerDirectory').update(add()));
+  // The password hash: only together with the new player, readable only by the console.
+  const login = {salt:'A'.repeat(32), hash:'B'.repeat(64), rounds:10000};
+  const full = (id = N, l = login) => ({...Object.fromEntries(Object.entries(add()).map(([k,v]) => ['playerDirectory/' + k, v])), ['playerLogins/' + id]:l});
+  await denied(fac.ref('playerLogins/' + P).set(login));                                   // an existing player's password
+  await denied(fac.ref('playerLogins/' + N).set(login));                                   // no such player
+  await denied(fac.ref().update(full(P)));
+  await denied(fac.ref().update(full(N, {...login, password:'plain'})));
+  await ok(fac.ref().update(full()));
+  await denied(fac.ref('playerLogins/' + N).set(login));
+  await denied(fac.ref('playerLogins/' + N).remove());
+  for (const db of [anon, stranger, fac, admin]) await denied(db.ref('playerLogins/' + N).get());
+  await ok(box.ref('playerLogins/' + N).get());
+  await denied(box.ref('playerLogins/' + N).set(login));
+  await ok(admin.ref('playerLogins/' + N).remove());
   await denied(fac.ref('playerDirectory').update(add(M, C, 3)));                           // the chip is taken now
   await denied(fac.ref('playerDirectory/profiles/' + N + '/name').set('Changed'));
   await ok(fac.ref('console/inbox').push({kind:'request', op:'refresh', by:'facuid', role:'facilitator', at:ServerValue.TIMESTAMP}));

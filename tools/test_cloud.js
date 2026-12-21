@@ -44,7 +44,7 @@ async function open(t, w, name) {
   win.structuredClone = structuredClone;
   win.confirm = () => true;
   win.alert = () => {};
-  if (!win.crypto?.getRandomValues) Object.defineProperty(win,'crypto',{value:require('node:crypto').webcrypto});
+  if (!win.crypto?.subtle) Object.defineProperty(win,'crypto',{value:require('node:crypto').webcrypto});
   win.HTMLDialogElement && (win.HTMLDialogElement.prototype.showModal ||= function () { this.open = true; });
   win.HTMLDialogElement && (win.HTMLDialogElement.prototype.close ||= function (v) { this.open = false; if (v !== undefined) this.returnValue = v; this.dispatchEvent(new win.Event('close')); });
   win.SVGElement && (win.SVGElement.prototype.getBoundingClientRect ||= () => ({left:0,top:0,width:640,height:220}));
@@ -185,9 +185,9 @@ test('admin and facilitator operations through Firebase and the console', async 
 test('an unregistered chip: the facilitator adds its player on the dashboard', async t => {
   const w = world(t);
   const s = await open(t, w, 'settings.html');
-  await assert.rejects(s.cloud.run({op:'register', card:'04FFEE01', name:'Eve', level:1}), {status:401});   // signed out
+  await assert.rejects(s.cloud.run({op:'register', card:'04FFEE01', name:'Eve', password:'pass', level:1}), {status:401});   // signed out
   await s.cloud.signIn(USERS.facuid.email, 'fac-pass');
-  await assert.rejects(s.cloud.run({op:'register', card:'04FFEE01', name:'Eve', level:1}), {status:409});   // never tapped
+  await assert.rejects(s.cloud.run({op:'register', card:'04FFEE01', name:'Eve', password:'pass', level:1}), {status:409});   // never tapped
   const d = await open(t, w, 'index.html');
   assert.equal(d.$('newChip').hidden, true);
   const submit = () => d.$('newChipForm').dispatchEvent(new d.win.Event('submit', {cancelable:true}));
@@ -207,6 +207,13 @@ test('an unregistered chip: the facilitator adds its player on the dashboard', a
   await until(() => d.$('newChipName').value === '');
   assert.match(d.$('newChipMsg').textContent, /different chip/);
   d.$('newChipName').value = ' Maya ';
+  submit();
+  assert.match(d.$('newChipMsg').textContent, /Enter a password/);
+  d.$('newChipPass').value = 'abc';
+  submit();
+  assert.match(d.$('newChipMsg').textContent, /at least 4/);
+  assert.equal(d.$('newChipPass').getAttribute('aria-invalid'), 'true');
+  d.$('newChipPass').value = 'moon 42!';
   d.$('newChipLevel').value = '2';
   submit();
   await until(() => /tap the chip again/.test(d.$('newChipMsg').textContent));
@@ -215,11 +222,18 @@ test('an unregistered chip: the facilitator adds its player on the dashboard', a
   await until(() => !w.fb.get('console/scan'));
   assert.equal(w.sim.tapCard('04FFEE02'), 'identified');
   await until(() => d.$('newChip').hidden);
+  // The same player by name and password; only a hash is stored, never the password.
+  assert.equal(d.$('newChipPass').value, '');
+  assert.equal(w.sim.passwordLogin('maya', 'moon 43!'), 'WRONG_PASSWORD');
+  assert.equal(w.sim.passwordLogin('maya', 'moon 42!'), 'identified');
+  assert(!/moon 42/.test(JSON.stringify(w.fb.get(''))));
+  w.fb.write('console/scan', {unknown:true, card:'04FFEE04', at:w.clock()});
+  await assert.rejects(s.cloud.run({op:'register', card:'04FFEE04', name:'MAYA', password:'pass', level:1}), /already a player called/);
   // Taken, stale and full are refused.
   w.fb.write('console/scan', {unknown:true, card:'04FFEE02', at:w.clock()});
-  await assert.rejects(s.cloud.run({op:'register', card:'04FFEE02', name:'Copy', level:1}), {status:409});
+  await assert.rejects(s.cloud.run({op:'register', card:'04FFEE02', name:'Copy', password:'pass', level:1}), {status:409});
   w.fb.write('console/scan', {unknown:true, card:'04FFEE03', at:w.clock() - 400000});
-  await assert.rejects(s.cloud.run({op:'register', card:'04FFEE03', name:'Late', level:1}), {status:409});
+  await assert.rejects(s.cloud.run({op:'register', card:'04FFEE03', name:'Late', password:'pass', level:1}), {status:409});
   assert.equal(Object.keys(w.fb.get('playerDirectory').profiles).length, 1);
   const audit = Object.values(w.fb.get('audit'));
   assert(audit.some(a => a.op === 'register' && a.status === 'applied' && a.uid === 'facuid' && a.target === id));
