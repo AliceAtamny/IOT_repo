@@ -1359,8 +1359,14 @@ function createNewChip(source) {
     say(other ? 'A different chip was tapped. Enter the name for this one.' : '');
     panel.hidden = false;
     $('newChipLive').textContent = 'New chip scanned. You can add its player at the top of the page.';
-    // Ready to type, unless the facilitator is busy with something else.
-    if (document.activeElement === document.body && !document.querySelector('dialog[open]')) name.focus();
+    // Bring the form into view, ready to type, also when the page is scrolled
+    // down. Not while the facilitator is typing elsewhere or a dialog is open.
+    const busy = document.querySelector('dialog[open]') ||
+      (document.activeElement.matches('input, select, textarea') && !panel.contains(document.activeElement));
+    if (!busy) {
+      if (panel.scrollIntoView) panel.scrollIntoView({ block: 'center' });
+      name.focus({ preventScroll: true });
+    }
   }
   source.watchNewChip((next) => {
     if (saving) return;
