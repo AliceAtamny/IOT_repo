@@ -112,7 +112,15 @@
   }
   $('login').onsubmit = authenticate;
   $('reset').onclick = authenticate;
-  $('adminLogin').onclick = e => { if ($('password').reportValidity()) authenticate(e); };
+  // Admin: uses the password in the box, or asks for the admin password.
+  $('adminLogin').onclick = async e => {
+    if (!$('password').value) {
+      const password = await askPassword('Admin password');
+      if (!password) return;
+      $('password').value = password;
+    }
+    authenticate(e);
+  };
   // Facilitator -> admin without signing out first: asks for the admin password.
   $('switchAdmin').onclick = async () => {
     const password = await askPassword('Admin password');

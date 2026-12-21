@@ -69,7 +69,7 @@ function answerPassword(win, password) {
 
 test('sign-in page: facilitator password, Admin button, switch to admin, sign out', async t => {
   const w = world(t);
-  const s = await open(t, w, 'settings.html');
+  let s = await open(t, w, 'settings.html');
   assert.ok(s.cloud, 'cloud mode detected on Firebase Hosting');
   assert.equal(s.$('login').hidden, false);
   assert.equal(s.$('emailField').hidden, true);                  // password only
@@ -89,6 +89,21 @@ test('sign-in page: facilitator password, Admin button, switch to admin, sign ou
   assert.deepEqual(s.tabs(), ['history']);
   assert.equal(s.$('switchAdmin').hidden, false);
   assert.equal(s.$('password').value, '');                       // never kept in the page
+  s.$('logout').click();                                         // signing out reloads the sign-in page
+  await until(() => !w.fb.auth.currentUser);
+  const s2 = await open(t, w, 'settings.html');
+  await until(() => !s2.$('login').hidden);
+  answerPassword(s2.win, 'admin-pass');                          // Admin with an empty box asks for the password
+  s2.$('adminLogin').click();
+  await until(() => s2.$('title').textContent === 'Admin panel');
+  assert.equal(s2.$('title').textContent, 'Admin panel');
+  await w.fb.auth.signOut();
+  const s3 = await open(t, w, 'settings.html');
+  await until(() => !s3.$('login').hidden);
+  s3.$('password').value = 'fac-pass';
+  s3.$('login').querySelector('.btn-start').click();
+  await until(() => s3.$('title').textContent === 'Facilitator panel');
+  s = s3;
   answerPassword(s.win, 'admin-pass');
   s.$('switchAdmin').click();
   await until(() => s.$('title').textContent === 'Admin panel');
