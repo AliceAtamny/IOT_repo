@@ -40,11 +40,24 @@ MODULE_FILES = ["web_server.h", "website_data.h", "wifi_manager.h", "ws_link.h",
                 "admin_auth.h", "touch_xpt2046.h", "ui_theme.h", "tft_keyboard.h", "wifi_settings_ui.h", "wifi_settings_web.h",
                 "player_model.h", "player_store.h", "player_admin.h", "player_touch.inc.h",
                 "admin_touch.inc.h", "account_touch.inc.h", "player_login.inc.h", "secure_link.h", "gateway_commands.h", "device_setup.h",
-                "offline_mode.h", "offline_screen.h", "session_id.h", "build_info.h", "cloud_commands.h", "maze.h"]
+                "offline_mode.h", "offline_screen.h", "session_id.h", "build_info.h", "cloud_commands.h", "maze.h",
+                "cloud_panel.h", "hand_pause.h"]
 # Jawad's hand-unit receiver, only for the console sketch: (sketch, copy name, source).
 EXTRA_FILES = [("ESP32/EscapeBoxConsole", n, "ESP32/HandReceiverTest/" + n)
                for n in ("HandReceiver.h", "HandReceiver.cpp", "HandLinkTracker.h", "HandLinkTracker.cpp", "common_types.h")]
 EXTRA_FILES.append(("ESP32/EscapeBoxConsole", "hand_link_protocol.h", "ESP32/hand_link_protocol.h"))
+# The hand unit firmware and Jawad's receiver test: the shared ESP-NOW message
+# format (also tools/sync_hand_protocol.sh) and the developer-only timing header.
+EXTRA_FILES += [("HandUnit/HandUnit", "hand_link_protocol.h", "ESP32/hand_link_protocol.h"),
+                ("ESP32/HandReceiverTest", "hand_link_protocol.h", "ESP32/hand_link_protocol.h"),
+                ("HandUnit/HandUnit", "perf_metrics.h", "ESP32/perf_metrics.h")]
+# Every sketch the dependency check looks at (both firmwares and the test sketches).
+CHECKED_SKETCHES = DEFAULT_SKETCHES + ["ESP32/HandReceiverTest", "HandUnit/HandUnit"]
+# Quoted includes that come with the ESP32 Arduino core, not from this repository.
+CORE_HEADERS = {"qrcode.h"}
+# Local, git-ignored files: each developer creates them (never committed).
+LOCAL_FILES = {"secrets_local.h": "copy ESP32/secrets_local.example.h to ESP32/secrets_local.h and fill it in",
+               "build_info.h": "run python3 tools/build_website.py"}
 
 # Used only when the site runs on Firebase Hosting (cloud.js, site_config.js).
 CLOUD_ONLY = {"cloud.js", "site_config.js", "site_config.example.js"}
@@ -184,12 +197,39 @@ def stale_copies() -> list:
     return stale
 
 
-def sync_sketch(folder: str) -> None:
+INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.M)
+
+
+def missing_dependencies() -> list:
+    """Quoted #include files that are not in the sketch folder, so the sketch
+    cannot compile. Includes behind __has_include(...) are optional, and the
+    ESP32 core's own headers (CORE_HEADERS) are not ours to copy."""
+    problems = []
+    for folder in CHECKED_SKETCHES:
+        sketch = ROOT / folder
+        if not sketch.is_dir():
+            continue
+        missing = {}
+        for src in sorted(sketch.glob("*.ino")) + sorted(sketch.glob("*.h")) + sorted(sketch.glob("*.cpp")):
+            text = src.read_text(errors="ignore")
+            for m in INCLUDE.finditer(text):
+                name = m.group(1)
+                before = text[:m.start()].rstrip().splitlines()[-1:] or [""]
+                if name in CORE_HEADERS or "__has_include" in before[0] or (sketch / name).exists():
+                    continue
+                missing.setdefault(name, src.name)
+        for name, user in sorted(missing.items()):
+            hint = LOCAL_FILES.get(name, "add it to MODULE_FILES or EXTRA_FILES in tools/build_website.py")
+            problems.append(f"{folder}: {user} includes \"{name}\", which is missing ({hint})")
+    return problems
+
+
+def sync_sketch(folder: str, modules: bool = True) -> None:
     sketch = (ROOT / folder).resolve()
     if not sketch.is_dir():
         print(f"  ! {folder}: folder not found, skipped")
         return
-    for name in MODULE_FILES:
+    for name in (MODULE_FILES if modules else []):
         src = ESP32 / name
         if not src.exists():
             hint = " (copy ESP32/secrets_local.example.h and fill it in)" if name == "secrets_local.h" else ""
@@ -229,8 +269,14 @@ def main() -> None:
             print("Out of date (run python3 tools/build_website.py, then add the files):")
             for p in problems:
                 print("  " + p)
+        missing = missing_dependencies()
+        if missing:
+            print("Missing dependencies (the sketch would not compile):")
+            for p in missing:
+                print("  " + p)
+        if problems or missing:
             sys.exit(1)
-        print("All generated files and sketch-folder copies are up to date.")
+        print("All generated files and sketch-folder copies are up to date; no missing dependencies.")
         return
     write_build_info()
 
@@ -251,6 +297,10 @@ def main() -> None:
                 write_if_changed(ROOT / folder / local_wifi.name, local_wifi.read_bytes())
     for folder in DEFAULT_SKETCHES + args.sketch:
         sync_sketch(folder)
+    for folder in sorted({t for t, _, _ in EXTRA_FILES} - set(DEFAULT_SKETCHES + args.sketch)):
+        sync_sketch(folder, modules=False)             # e.g. the hand unit: only its EXTRA_FILES
+    for problem in missing_dependencies():
+        print("  WARNING:", problem)
     print("Done. Compile and upload the sketch in Arduino IDE.")
 
 

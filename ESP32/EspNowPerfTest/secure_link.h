@@ -128,6 +128,7 @@ inline void updateToken() {
 }
 }
 
+#if !defined(ESCAPE_CLOUD)
 namespace panel {
 static uint32_t nextId=0, pending=0, since=0;
 static JsonDocument result;
@@ -171,3 +172,6 @@ inline bool take(JsonDocument &out) {
   return true;
 }
 }
+#else
+#include "cloud_panel.h"   // touchscreen settings without a gateway (Firebase sign-in / physical setup)
+#endif

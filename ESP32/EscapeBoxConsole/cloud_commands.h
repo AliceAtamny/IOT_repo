@@ -68,6 +68,11 @@ static bool busy = false;
 static uint8_t auditInPatch = 0, auditSending = 0;
 static bool stateDirty = true;
 static uint32_t lastPoll = 0, lastState = 0, eventSeq = 0;
+/* DEBUG_MODE timing (perf_metrics.h): the oldest command / input not yet confirmed
+ * in RTDB, moved along with the update that carries it ("mark" -> "patch" -> "sending"). */
+static int64_t perfAckMarkUs = 0, perfAckSendingUs = 0;
+static int64_t perfInputMarkUs = 0, perfInputPatchUs = 0, perfInputSendingUs = 0;
+inline void perfMarkInput(int64_t us) { if (us > 0 && !perfInputMarkUs) perfInputMarkUs = us; }
 static char lastEvent[24] = "", lastEventKey[16] = "", lastEventValue[32] = "";
 static char publishedScan[40] = "~";                   // what /console/scan holds ("~" = unknown)
 
@@ -208,6 +213,8 @@ inline void publishScan() {
 }
 
 inline void addState(const ConsoleState &s) {
+  if (perfInputMarkUs && !perfInputPatchUs) perfInputPatchUs = perfInputMarkUs;   // this state carries it
+  perfInputMarkUs = 0;
   JsonDocument d;
   ws_link_detail::fillState(d, s);
   d.remove("type");
@@ -228,6 +235,11 @@ inline void onPatched(bool ok, const String &) {
   busy = false;
   if (!ok) return;                                     // `sending` stays: resent first next time
   sending = String();
+#if DEBUG_MODE
+  if (perfAckSendingUs) perfRecordSince(PERF_CLOUD_CMD_TO_ACK_SAVED, perfAckSendingUs);
+  if (perfInputSendingUs) perfRecordSince(PERF_CLOUD_INPUT_TO_STATE_SAVED, perfInputSendingUs);
+#endif
+  perfAckSendingUs = perfInputSendingUs = 0;
   if (auditSending) { offlineAuditSaved(auditSending); auditSending = 0; }
 }
 
@@ -250,6 +262,8 @@ inline void loop(const ConsoleState &s) {
   if (patchHas) {
     serializeJson(patch, sending);
     patch.clear(); patchHas = false;
+    perfAckSendingUs = perfAckMarkUs; perfAckMarkUs = 0;
+    perfInputSendingUs = perfInputPatchUs; perfInputPatchUs = 0;
     auditSending = auditInPatch; auditInPatch = 0;
     if (firebaseUpdate("/", sending, onPatched)) busy = true;
     return;
@@ -293,6 +307,7 @@ inline void wsSendAck(const WsCommand &c, const char *reason = nullptr) {
   const cloud::Slot &slot = cloud::slots[c.clientId & 0xFF];
   cloud::ackFor(slot.key, slot.by, wsCmdName(c.cmd), c.id, reason);
   PERF_RECORD_SINCE(PERF_WS_CMD_RX_TO_ACK, c.rxUs);
+  if (c.rxUs > 0 && !cloud::perfAckMarkUs) cloud::perfAckMarkUs = c.rxUs;
 }
 inline void wsSendEvent(const char *event, const char *key = nullptr, const char *value = nullptr) {
   offlineSendEvent(event, key, value);
@@ -308,6 +323,26 @@ inline void wsSendState(const ConsoleState &s) {
   cloud::current = &s;
   cloud::stateDirty = true;
 }
+/** Touchscreen settings (cloud_panel.h): an audit entry written by the console
+ *  (device account). target = the admin's uid, so the website's audit log shows
+ *  who changed the network on the console itself. */
+inline void cloudTouchAudit(const char *op, const char *target, bool ok) {
+  const String uid = firebaseUid();
+  if (!uid.length()) return;
+  JsonDocument a;
+  a["uid"] = uid;
+  a["op"] = op;
+  a["target"] = target;
+  a["status"] = ok ? "applied" : "denied";
+  a["source"] = "touch";
+  cloud::serverTime(a.as<JsonObject>(), "at");
+  static uint32_t counter = 0;
+  char key[48];
+  snprintf(key, sizeof(key), "audit/T%08lX-%08lX-%08lu", (unsigned long)sessionInstallId(),
+           (unsigned long)esp_random(), (unsigned long)++counter);
+  cloud::put(key, a.as<JsonVariantConst>());
+}
+
 inline bool wsNextCommand(WsCommand &out, const ConsoleState &) {
   if (offlineNextCommand(out)) return true;            // local dashboard (offline mode only)
   if (!cloud::queued) return false;

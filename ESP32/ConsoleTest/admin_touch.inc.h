@@ -57,6 +57,10 @@ void message(const char *heading, const char *detail, bool lock = false) {
   drawButtons();
 }
 void home() {
+#ifdef ESCAPE_CLOUD
+  go(Screen::MENU);                      // cloud build: Wi-Fi settings are the touchscreen's home
+  return;
+#endif
   if (awaiting_==Reply::SCAN_STATUS) { leaveScan_=true; return; }
   bool cancel = scanning_;
   clearPage();
@@ -202,7 +206,11 @@ void pollService(uint32_t now) {
         if (p=="players") mayEdit_=true;
         if (p=="sessions") mayViewGames_=true;
       }
+#ifdef ESCAPE_CLOUD
+      go(Screen::MENU);                  // cloud build: the touchscreen serves Wi-Fi settings only
+#else
       go(Screen::HOME);
+#endif
       break;
     }
     case Reply::PLAYER: playerAccepted(d); break;

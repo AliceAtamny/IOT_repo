@@ -25,6 +25,10 @@
 #include "TiltStepDetector.h"
 #include "hand_config.h"
 #include "hand_link_protocol.h"
+#if DEBUG_MODE
+#include "perf_metrics.h"   // developer timings: Serial only (hand_config.h)
+#pragma message "DEBUG_MODE build: hand unit timings on (Serial only)"
+#endif
 
 static MotionSensor imu;
 static TiltStepDetector detector;
@@ -97,6 +101,8 @@ static void printHelp() {
       " stats          link counters\n"
       " u d l r        send a fake step UP/DOWN/LEFT/RIGHT (link test, no tilt)\n"
       " p              send a fake button press\n"
+      " perf           developer timings + CSV (only in a DEBUG_MODE 1 build)\n"
+      " perfreset      clear the developer timings\n"
       " reset          back to the defaults in hand_config.h\n"
       "Every change is saved in flash at once."));
   Serial.printf("(now: enter %.1f, exit %.1f, hold %lu, centre %lu, dom %.1f)\n",
@@ -235,6 +241,20 @@ static void handleCommand(char* cmd, uint32_t now) {
     queueEvent(HAND_MSG_STEP, d, now, "(fake, from Serial)");
   } else if (!strcmp(cmd, "p")) {
     queueEvent(HAND_MSG_PRESS, HAND_DIR_NONE, now, "(fake, from Serial)");
+  } else if (!strcmp(cmd, "perf")) {
+#if DEBUG_MODE
+    perfReport();                                 // n, avg, min, max, p95 + PERFCSV lines
+    const HandLinkStats& s = handLink.stats();
+    perfLossLine("hand.events_not_delivered", s.eventsDelivered, s.eventsGivenUp + s.eventsTooOld);
+    perfLossLine("hand.radio_attempts_unacked", s.acked, s.sent > s.acked ? s.sent - s.acked : 0);
+    Serial.println("[PERF] fake steps typed on Serial are queued like real ones: reset (perfreset) before a real test");
+#else
+    Serial.println("timings are off: build with DEBUG_MODE 1 (hand_config.h)");
+#endif
+  } else if (!strcmp(cmd, "perfreset")) {
+#if DEBUG_MODE
+    perfReset();
+#endif
   } else if (cmd[0]) {
     Serial.printf("unknown command '%s', type ? for help\n", cmd);
   }
@@ -395,4 +415,7 @@ void loop() {
   }
 
   updateLed(now);
+#if DEBUG_MODE
+  perfLoop();                                     // prints new timing samples, outside the measured paths
+#endif
 }

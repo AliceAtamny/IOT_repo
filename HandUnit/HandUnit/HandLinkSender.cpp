@@ -5,15 +5,28 @@
 #include <esp_now.h>
 #include <esp_random.h>
 #include <esp_wifi.h>
+#if DEBUG_MODE
+#include <esp_timer.h>
+#include "perf_metrics.h"   // copied from ESP32/ by tools/build_website.py
+#endif
 
-// The send callback runs in the Wi-Fi task: it only sets these two flags.
+// The send callback runs in the Wi-Fi task: it only sets these flags.
 static volatile bool s_cbDone = false;
 static volatile bool s_cbOk = false;
+#if DEBUG_MODE
+static volatile int64_t s_cbAtUs = 0;   // when the radio reported the result (µs, this board)
+static inline int64_t nowUs() { return esp_timer_get_time(); }
+#else
+static inline int64_t nowUs() { return 0; }
+#endif
 
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
 static void onSent(const esp_now_send_info_t*, esp_now_send_status_t status) {
 #else
 static void onSent(const uint8_t*, esp_now_send_status_t status) {
+#endif
+#if DEBUG_MODE
+  s_cbAtUs = esp_timer_get_time();
 #endif
   s_cbOk = (status == ESP_NOW_SEND_SUCCESS);
   s_cbDone = true;
@@ -74,7 +87,7 @@ bool HandLinkSender::sendEvent(HandMsgType type, HandDir dir, uint32_t nowMs) {
     stats_.queueFull++;
     return false;
   }
-  q_[(qHead_ + qCount_) % kQueue] = Pending{type, dir, nowMs};
+  q_[(qHead_ + qCount_) % kQueue] = Pending{type, dir, nowMs, nowUs()};
   qCount_++;
   return true;
 }
@@ -89,6 +102,11 @@ void HandLinkSender::transmit(uint32_t nowMs) {
   msg_.txFailures = txFailures_;
 
   s_cbDone = false;
+  txAtUs_ = nowUs();
+#if DEBUG_MODE
+  // first attempt of a step/press: tilt or button decided -> handed to the radio
+  if (inFlightIsEvent_ && msg_.retry == 0) perfRecordSince(PERF_HAND_DETECT_TO_SEND, q_[qHead_].createdUs);
+#endif
   esp_err_t err = esp_now_send(mac_, (const uint8_t*)&msg_, sizeof(msg_));
   stats_.sent++;
   if (msg_.retry > 0) stats_.resends++;
@@ -131,6 +149,12 @@ void HandLinkSender::update(uint32_t nowMs, const HandSnapshot& snap) {
           finishInFlight(true);
         }
       } else if (ok) {
+#if DEBUG_MODE
+        // the console's radio acknowledged this attempt (callback time, not loop time)
+        const int64_t ackUs = s_cbAtUs;
+        perfRecordUs(PERF_HAND_TX_TO_ACK, ackUs - txAtUs_);
+        if (inFlightIsEvent_) perfRecordUs(PERF_HAND_EVENT_TO_ACK, ackUs - q_[qHead_].createdUs);
+#endif
         stats_.acked++;
         lastAckMs_ = nowMs;
         if (hunting_) {

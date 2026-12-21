@@ -23,8 +23,15 @@
  * 1 = measure real response times and print them to the Serial Monitor only
  *     (keys: p = report, x = reset). Nothing changes on the display, the
  *     website or the WebSocket protocol. See Documentation/performance_measurement.md
- * 0 = normal build: all measurement code compiles away.                      */
+ * 0 = normal build: all measurement code compiles away.
+ * Also settable without editing: arduino-cli ... --build-property
+ * "compiler.cpp.extra_flags=-DDEBUG_MODE=1" (tools/compile_firmware.sh).    */
+#ifndef DEBUG_MODE
 #define DEBUG_MODE 0
+#endif
+#if DEBUG_MODE
+#pragma message "DEBUG_MODE build: developer timings on (Serial only)"
+#endif
 
 #define WS_LINK_LOG 1
 
@@ -50,6 +57,7 @@
 #include "offline_screen.h"
 #include "wifi_settings_web.h"
 #include "HandReceiver.h"                   // Jawad's hand unit receiver (ESP-NOW)
+#include "hand_pause.h"                     // lost hand link -> auto-pause, WAIT_READY to continue
 #if __has_include("build_info.h")
 #include "build_info.h"                     // commit of this build (tools/build_website.py)
 #else
@@ -106,6 +114,9 @@ uint32_t lastRfidPoll = 0, rfidArmedAt = 0;
 bool rfidArmed = false;                     // the PN532 is searching for a card
 uint8_t rfidFails = 0;                      // commands in a row the reader did not accept
 uint16_t pauses = 0;
+/* Hand unit link (protocol §4): a running game pauses by itself when the link is
+ * lost, and continues only through WAIT_READY: link back + a NEW button press. */
+HandPause<GameState> handPause;             // rules: hand_pause.h (PC-tested)
 char lastEndedId[SESSION_ID_SIZE] = "";     // session ID of the last finished game (shown after RESET)
 GameResult lastEndedResult = GameResult::NONE;
 char lastUnknownCard[24] = "";
@@ -134,6 +145,15 @@ uint8_t shownX = 0, shownY = 0;
 uint32_t perfStateSends = 0;                // counts sendState(): tells whether an input produced a `state`
 int64_t perfCardUidUs = 0;                  // when the PN532 returned the UID being handled now
 bool perfFirebaseWasUp = false;             // fb.reconnect_outage counts only after a first connection
+int64_t perfTftInputUs = 0;                 // ESP-NOW arrival of the move the TFT has not drawn yet
+/* The input changed the game: the next cloud state write carries it (cloud.input->state_saved). */
+inline void perfCloudInput(int64_t us) {
+#ifdef ESCAPE_CLOUD
+  cloud::perfMarkInput(us);
+#else
+  (void)us;
+#endif
+}
 volatile int64_t perfWifiBeginUs = 0;       // WiFi.begin() at boot
 volatile int64_t perfWifiDownUs = 0;        // WiFi lost
 volatile bool perfWifiUp = false;
@@ -366,7 +386,11 @@ void drawScreen() {
     drawStats();
     drawTimer();
     drawMaze();
-    if (game.state == GameState::WAIT_READY) {         // protocol §2 RESUME text
+    if (!game.handConnected) {                         // lost hand link: the game waits (auto-paused)
+      centered("HAND UNIT LOST", 281, 2, ILI9341_RED);
+      centered(game.state == GameState::WAIT_READY ? "Reconnect it, then press its button"
+                                                     : "Game paused - reconnect the hand unit", 300, 1, ILI9341_YELLOW);
+    } else if (game.state == GameState::WAIT_READY) {         // protocol §2 RESUME text
       centered("Press the button", 283, 2, ILI9341_YELLOW);
       centered("on the hand module when ready", 300, 1, ILI9341_YELLOW);
     } else if (game.state == GameState::PAUSED) {
@@ -381,15 +405,32 @@ void drawScreen() {
 /* Call every loop(): a full redraw (~0.3 s) only for a new screen, otherwise
  * just what changed, so the website and the game keep running smoothly. */
 void displayLoop() {
-  if (screenDirty || screenKey() != shownKey) { drawScreen(); return; }
+  if (screenDirty || screenKey() != shownKey) {
+#if DEBUG_MODE
+    const int64_t t0 = perfNowUs();
+    drawScreen();
+    perfRecordSince(PERF_TFT_FULL_REDRAW, t0);
+    perfTftInputUs = 0;                                // a whole new screen, not a robot move
+#else
+    drawScreen();
+#endif
+    return;
+  }
   if (linksKey() != shownLinks) drawLinks();
   if (game.state == GameState::IDLE || game.state == GameState::ENDED) return;
   if (game.robotX != shownX || game.robotY != shownY) {
     const uint8_t oldX = shownX, oldY = shownY;
     shownX = game.robotX;
     shownY = game.robotY;
+#if DEBUG_MODE
+    const int64_t t0 = perfNowUs();
+#endif
     drawCell(oldX, oldY);
     drawCell(shownX, shownY);
+#if DEBUG_MODE
+    perfRecordSince(PERF_TFT_MOVE_REDRAW, t0);
+    if (perfTftInputUs) { perfRecordSince(PERF_INPUT_ESPNOW_TO_TFT, perfTftInputUs); perfTftInputUs = 0; }
+#endif
   }
   if (game.moves != shownMoves || game.wallHits != shownHits) drawStats();
   if (game.timeLeft != shownTimeLeft) drawTimer();
@@ -403,6 +444,19 @@ bool bootButtonHeld() {
   if (millis() - bootHeldSince < SETUP_HOLD_MS) return false;
   bootHeldSince = 0;
   return true;
+}
+
+/* Real hand-unit packets, next to the 'p' report (DEBUG_MODE): loss is counted from
+ * the sequence numbers the hand unit puts in every message (HandLinkTracker). */
+void handPerfReport() {
+#if DEBUG_MODE
+  const HandRxStats &h = hand.tracker().stats();
+  perfLossLine("hand.packets(link_up)", h.received, h.missingWhileUp);
+  perfLossLine("hand.packets(all)", h.received, h.missing);
+  Serial.printf("[PERF] hand link: duplicates dropped %lu, link losses %lu, reconnects %lu, queue overflow %lu, "
+                "rssi last %d dBm worst %d dBm\n", (unsigned long)h.duplicates, (unsigned long)h.linkLosses,
+                (unsigned long)h.reconnects, (unsigned long)h.queueOverflow, hand.lastRssi(), hand.worstRssi());
+#endif
 }
 
 /* The hand unit must send on the console's exact Wi-Fi channel. On a nearby
@@ -432,6 +486,7 @@ uint32_t screenKey() {
   uint32_t k = (uint32_t)game.state | ((uint32_t)nfcOk << 3) | ((uint32_t)loginView << 8);
   if (game.state == GameState::ENDED) k |= ((uint32_t)game.result << 4) | ((uint32_t)game.resultSaved << 6);
   if (game.state == GameState::IDLE) k = k * 31 + game.level * 4099u + game.timeLimit;
+  else if (game.state != GameState::ENDED) k |= (uint32_t)game.handConnected << 12;   // "hand unit lost" text
   for (const char *p = game.playerId; *p; p++) k = k * 31 + *p;
   for (const char *p = lastUnknownCard; *p; p++) k = k * 31 + *p;
   return k;
@@ -472,6 +527,7 @@ void handleCommand(const WsCommand &c) {
       game.resultSaved = SaveStatus::NONE;
       game.state = GameState::RUNNING;
       pauses = 0;
+      handPause.clear();
       lastTick = millis();
       break;
     }
@@ -500,6 +556,7 @@ void handleCommand(const WsCommand &c) {
       break;
     case WsCmd::RESET:
       game.state = GameState::IDLE;
+      handPause.clear();
       chosenTime = 0;
       newMaze(game.level);                             // same difficulty, a new maze
       levelChosen = false;
@@ -524,6 +581,7 @@ void handleCommand(const WsCommand &c) {
 /* ---------- game events ---------- */
 void endGame(GameResult r) {
   game.state = GameState::ENDED;
+  handPause.clear();
   game.result = r;
   game.tilt = Tilt::NONE;
   game.resultSaved = SaveStatus::PENDING;
@@ -549,7 +607,41 @@ void endGame(GameResult r) {
   sendState();
 }
 
-/* TODO (Jawad/Nour): call tilt() and pressButton() from the ESP-NOW receiver. */
+/* The hand unit's ESP-NOW link went down (no message for HAND_LINK_TIMEOUT_MS).
+ * A running game pauses at once: the timer and the robot freeze, the website gets
+ * HAND_DISCONNECTED + AUTO_PAUSED and a `state` with PAUSED, the TFT shows it. */
+void handLinkLost() {
+  PERF_START(PERF_HAND_RECONNECT);
+  game.handConnected = false;
+  game.tilt = Tilt::NONE;
+  Serial.println("[hand] LINK LOST");
+  wsSendEvent("HAND_DISCONNECTED");
+  if (handPause.lost(game.state)) {                   // RUNNING -> PAUSED
+    pauses++;
+    Serial.println("[GAME] auto-paused: hand unit lost");
+    wsSendEvent("AUTO_PAUSED");
+  }
+  screenDirty = true;
+  sendState();
+}
+/* The link is back. An auto-paused game moves to WAIT_READY: the player confirms
+ * with a NEW press of the hand-unit button (resends from before are ignored). */
+void handLinkUp(uint32_t handUptime) {
+  PERF_STOP(PERF_HAND_RECONNECT);
+  game.handConnected = true;
+  Serial.printf("[hand] LINK UP (hand on channel %u)\n", hand.tracker().last().channel);
+  wsSendEvent("HAND_CONNECTED");
+  if (handPause.up(game.state, hand.tracker().last().bootId, handUptime))   // auto-paused -> WAIT_READY
+    Serial.println("[GAME] hand unit back: waiting for the player's button press");
+  screenDirty = true;
+  sendState();
+}
+/* A press from the hand unit counts only if it was made after the link came back. */
+bool handPressFresh() {
+  const HandMsg &m = hand.tracker().last();
+  return handPause.pressFresh(m.bootId, m.uptimeMs);
+}
+
 void tilt(Tilt dir) {
   if (!game.handConnected) return;
   game.tilt = dir;
@@ -573,6 +665,7 @@ void tilt(Tilt dir) {
 void pressButton() {
   if (!game.handConnected || game.state != GameState::WAIT_READY) return;
   game.state = GameState::RUNNING;
+  handPause.clear();
   lastTick = millis();
   wsSendEvent("PLAYER_READY");
   sendState();
@@ -747,11 +840,11 @@ void handleKey(char k) {
     const uint32_t sendsBefore = perfStateSends;
     if (k == 'b') pressButton();
     else tilt(k == 'w' ? Tilt::UP : k == 'a' ? Tilt::LEFT : k == 's' ? Tilt::DOWN : Tilt::RIGHT);
-    if (perfStateSends != sendsBefore) perfRecordSince(PERF_INPUT_SERIAL_TO_STATE, t0);
+    if (perfStateSends != sendsBefore) { perfRecordSince(PERF_INPUT_SERIAL_TO_STATE, t0); perfCloudInput(t0); }
     return;
   }
-  if (k == 'p') { perfReport(); espNowPerfReport(); return; }
-  if (k == 'x') { perfReset(); espNowPerfReset(); return; }
+  if (k == 'p') { perfReport(); espNowPerfReport(); handPerfReport(); return; }
+  if (k == 'x') { perfReset(); espNowPerfReset(); hand.tracker().resetStats(); return; }
 #endif
   switch (k) {
 #if CONSOLE_SERIAL_TEST_KEYS
@@ -760,11 +853,9 @@ void handleKey(char k) {
     case 's': tilt(Tilt::DOWN); break;
     case 'd': tilt(Tilt::RIGHT); break;
     case 'b': pressButton(); break;
-    case 'h':
-      game.handConnected = !game.handConnected;
-      if (!game.handConnected) game.tilt = Tilt::NONE;
-      wsSendEvent(game.handConnected ? "HAND_CONNECTED" : "HAND_DISCONNECTED");
-      sendState();
+    case 'h':                                          // simulate a lost / restored hand link
+      if (game.handConnected) { handLinkLost(); PERF_CANCEL(PERF_HAND_RECONNECT); }   // simulated: never measured
+      else { handLinkUp(hand.tracker().last().uptimeMs); handPause.gate = false; }
       break;
 #endif
     case 'H':
@@ -846,13 +937,21 @@ void setup() {
   hand.begin();                                        // ESP-NOW receiver, after Wi-Fi is started
   startWebSocket();
   wifiUi.begin(tft, touch, TFT_ROTATION);
+#ifdef ESCAPE_CLOUD
+  panel::reachable = [] { return cloudOnline(); };    // touchscreen Wi-Fi settings (cloud_panel.h)
+  panel::gameFree = [] { return game.state == GameState::IDLE || game.state == GameState::ENDED; };
+  panel::audit = cloudTouchAudit;
+#endif
   offlineScreen.begin(tft, touch);
   resultsBegin();                                      // results saved before a reset / power cut (NVS)
   startFirebase();
   resultsOnSaved(onResultSaved);
   resultsOnRenamed(onResultRenamed);
 #if DEBUG_MODE
-  espNowPerfBeginResponder();                          // answers EspNowPerfTest pings (developer only)
+  // One ESP-NOW receive callback per board: the hand receiver owns it and passes
+  // every packet to the ping responder first (perf pings never reach the game).
+  HandReceiver::setRawFilter(espNowPerfHandleRx);
+  espNowPerfBeginResponder(false);                     // answers EspNowPerfTest pings (developer only)
   Serial.println("[PERF] DEBUG_MODE on: measurements print here. Keys: p = report, x = reset");
 #endif
 #if CONSOLE_SERIAL_TEST_KEYS
@@ -917,22 +1016,28 @@ void loop() {
 
   // Hand unit (ESP-NOW) -> game (Jawad's integration)
   for (InputEvent e; (e = hand.poll(millis())) != InputEvent::None;) {
+#if DEBUG_MODE
+    const int64_t rxUs = hand.lastRxUs();              // radio callback time of this message
+    const uint32_t sendsBefore = perfStateSends;
+    const uint8_t beforeX = game.robotX, beforeY = game.robotY;
+#endif
     if (e == InputEvent::NavUp) tilt(Tilt::UP);
     else if (e == InputEvent::NavDown) tilt(Tilt::DOWN);
     else if (e == InputEvent::NavLeft) tilt(Tilt::LEFT);
     else if (e == InputEvent::NavRight) tilt(Tilt::RIGHT);
-    else if (e == InputEvent::Confirm) pressButton();
+    else if (e == InputEvent::Confirm) {
+      if (handPressFresh()) pressButton();
+      else Serial.println("[hand] press from before the reconnection ignored");
+    }
+#if DEBUG_MODE
+    if (perfStateSends != sendsBefore) { perfRecordSince(PERF_INPUT_ESPNOW_TO_STATE, rxUs); perfCloudInput(rxUs); }
+    if (game.robotX != beforeX || game.robotY != beforeY) perfTftInputUs = rxUs;
+#endif
   }
   handChannelCheck();
   switch (hand.takeLinkChange()) {
-    case HandLinkTracker::LinkChange::Connected:
-      game.handConnected = true;
-      Serial.printf("[hand] LINK UP (hand on channel %u)\n", hand.tracker().last().channel);
-      wsSendEvent("HAND_CONNECTED"); sendState(); break;
-    case HandLinkTracker::LinkChange::Lost:
-      game.handConnected = false; game.tilt = Tilt::NONE;
-      Serial.println("[hand] LINK LOST");
-      wsSendEvent("HAND_DISCONNECTED"); sendState(); break;
+    case HandLinkTracker::LinkChange::Connected: handLinkUp(hand.tracker().last().uptimeMs); break;
+    case HandLinkTracker::LinkChange::Lost: handLinkLost(); break;
     default: break;
   }
 
@@ -949,17 +1054,35 @@ void loop() {
 
   // Wi-Fi settings (administrators): they own the screen while open.
   if (offlineScreen.active()) {
-    if (offlineScreen.loop()) screenDirty = true;
+    if (offlineScreen.loop()) {
+      screenDirty = true;
+#ifdef ESCAPE_CLOUD
+      if (offlineScreen.takeWifiSetup() && (game.state == GameState::IDLE || game.state == GameState::ENDED))
+        wifiUi.openPhysical();                         // physical access, offline
+#endif
+    }
   } else if (wifiUi.active()) {
-    if (wifiUi.loop(gameActive)) {                         // closed: redraw the game screen
+#ifdef ESCAPE_CLOUD
+    const bool closeUi = game.state != GameState::IDLE && game.state != GameState::ENDED;   // also when paused
+#else
+    const bool closeUi = gameActive;
+#endif
+    if (wifiUi.loop(closeUi)) {                         // closed: redraw the game screen
       screenDirty = true;
       char id[23];
       if (wifiUi.takePlayer(id)) loginPlayer(id);
     }
   } else if (!gameActive) {
 #ifdef ESCAPE_CLOUD
-    // Administration is on the website. BOOT shows the offline access details.
-    if (bootButtonHeld() && offlineActive()) offlineScreen.open();
+    // Administration is on the website. On the console itself, Wi-Fi only:
+    //  - offline: BOOT 3 s -> offline access screen -> "Wi-Fi setup" (physical access)
+    //  - online: BOOT 3 s or touchscreen held 3 s -> admin sign-in (checked with Firebase)
+    //  Never during a game, also not while it is paused (a network change would cut it off).
+    const bool betweenGames = game.state == GameState::IDLE || game.state == GameState::ENDED;
+    if (bootButtonHeld() && betweenGames) {
+      if (offlineActive()) offlineScreen.open();
+      else wifiUi.open(true);
+    } else if (betweenGames && wifiUi.longPressed()) wifiUi.open(false);
     else if (game.state == GameState::IDLE) loginTouch();
 #else
     if (wifiUi.longPressed()) wifiUi.open(false);          // gateway requires sign-in

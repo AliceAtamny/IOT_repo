@@ -285,3 +285,40 @@ test('simulation: difficulty picker makes solvable 7x7, 9x9 and 11x11 mazes, loc
   assert(await until(()=>btn(1).disabled&&btn(2).disabled&&btn(3).disabled));
   assert.equal(btn(3).getAttribute('aria-pressed'),'true');
 });
+test('simulation: a lost hand module pauses the game; it continues only after reconnection and a button press',async t=>{
+  const {window:w}=new JSDOM(page('index.html'),{url:'file:///index.html',runScripts:'outside-only',pretendToBeVisual:true});
+  t.after(()=>w.close());
+  w.eval(page('script.js'));
+  const $=id=>w.document.getElementById(id);
+  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+  const until=async fn=>{for(let i=0;i<300;i++){if(fn())return true;await sleep(10);}return fn();};
+  const pill=()=>$('statePill').textContent;
+  const hand=on=>{$('simHand').checked=on;$('simHand').dispatchEvent(new w.Event('change',{bubbles:true}));};
+  assert(await until(()=>!$('btnStart').disabled||w.document.querySelector('[data-card]')));
+  w.document.querySelector('[data-card]').click();
+  assert(await until(()=>!$('btnStart').disabled));
+  $('btnStart').click();
+  assert(await until(()=>!$('btnPause').disabled));               // RUNNING
+  hand(false);
+  assert(await until(()=>!$('btnResume').disabled));              // auto-paused: Resume available
+  assert.match($('ctrlHint').textContent,/Paused automatically/);
+  const frozen=$('timerDigits').textContent;
+  $('simConfirm').click();                                        // button press while disconnected: ignored
+  await sleep(1300);
+  assert.equal($('timerDigits').textContent,frozen);              // timer frozen
+  assert(!$('btnResume').disabled);
+  hand(true);                                                     // link back: WAIT_READY, not running yet
+  assert(await until(()=>$('btnResume').disabled&&$('btnPause').disabled));
+  assert.match($('ctrlHint').textContent,/hand-module button/);
+  await sleep(1300);
+  assert.equal($('timerDigits').textContent,frozen);              // still frozen until the press
+  $('simConfirm').click();
+  assert(await until(()=>!$('btnPause').disabled));               // RUNNING again
+});
+test('developer timings stay hidden: no escapePerf without ?debug, none in simulation',async t=>{
+  const {window:w}=new JSDOM(page('index.html'),{url:'file:///index.html?debug',runScripts:'outside-only'});
+  t.after(()=>w.close());
+  w.eval(page('script.js'));
+  assert.equal(w.escapePerf,undefined);                           // simulation: made-up delays are never measured
+  assert.equal(w.document.body.textContent.includes('PERF'),false);
+});

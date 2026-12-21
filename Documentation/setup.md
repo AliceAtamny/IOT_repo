@@ -66,6 +66,11 @@ for example `C:\IOT\IOT_repo` or `~/IOT/IOT_repo`.
 5. Remove conflicting old libraries if the checker reports them (me-no-dev
    AsyncTCP/ESPAsyncWebServer, Firebase-ESP-Client, Firebase-ESP32).
 6. Tools: Board **ESP32 Dev Module**, Partition Scheme **Minimal SPIFFS (1.9MB APP with OTA)**.
+7. Optional check that both firmwares compile (console in the cloud, debug and
+   gateway variants, hand unit normal and debug), with the arduino-cli inside
+   Arduino IDE 2 and the libraries installed above: `bash tools/compile_firmware.sh`
+   (log in `build/compile_log.txt`; uploads nothing). `python3 tools/build_website.py --check`
+   also reports any header a sketch includes but does not have.
 
 ## 4. Project files that git does not copy
 

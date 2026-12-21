@@ -1,5 +1,7 @@
 // Landscape 320x240 console. Both entry gestures go through the same sign-in.
-// The screen requests actions from the trusted service over the device link.
+// The screen requests actions from the trusted service over the device link
+// (gateway build), or, in the default ESCAPE_CLOUD build, from cloud_panel.h:
+// admin sign-in checked with Firebase when online, physical setup when offline.
 // Credentials never enter the game state, player directory or Preferences.
 #ifndef WIFI_SETTINGS_UI_H
 #define WIFI_SETTINGS_UI_H
@@ -67,6 +69,21 @@ class WifiSettingsUi {
     afterCal_ = Screen::SIGN_IN;
     go(touch_->calibrated() ? afterCal_ : Screen::CALIBRATE);
   }
+
+#ifdef ESCAPE_CLOUD
+  /** ESCAPE_CLOUD, console offline, BOOT held 3 s (physical access): Wi-Fi settings
+   *  straight away, no sign-in possible or needed (cloud_panel.h). */
+  void openPhysical() {
+    active_ = true;
+    lastTouchMs_ = millis();
+    tft_->setRotation(landscape_);
+    panel::openPhysical();
+    signedIn_ = admin_ = true;                        // physical access, Wi-Fi only (cloud_panel.h)
+    afterCal_ = Screen::MENU;
+    go(touch_->calibrated() ? Screen::MENU : Screen::CALIBRATE);
+    Serial.println("[SETUP] Wi-Fi settings opened with the BOOT button (offline, physical access)");
+  }
+#endif
 
   /** Player login with username and password (player_login.inc.h). */
   void openPlayerLogin() {
@@ -236,7 +253,11 @@ class WifiSettingsUi {
       case Screen::CALIBRATE: calStep_ = 0; drawCalibration(); break;
       case Screen::SIGN_IN:
         if (panel::online()) kb_.open(g(), "Sign in  /  Email", 254, false);
+#ifdef ESCAPE_CLOUD
+        else message("Offline", "Hold the BOOT button 3 s, then tap Wi-Fi setup.", true);
+#else
         else message("Offline", "Connect the console to sign in.", true);
+#endif
         break;
       case Screen::SECRET: kb_.open(g(), "Sign in  /  Password", 256, true, "", TftKeyboard::Mode::LOWER, false); break;
       case Screen::PLAYER_NAME:
@@ -374,12 +395,18 @@ class WifiSettingsUi {
 
   void drawMenu() {
     header("Wi-Fi");
-    addBtn({156,3,94,22},"Home",B_HOME,ui::GREEN,1);
+#ifndef ESCAPE_CLOUD
+    addBtn({156,3,94,22},"Home",B_HOME,ui::GREEN,1);  // cloud build: other settings are on the website
+#endif
     addBtn({256, 3, 60, 22}, "Touch", B_CAL, ui::VIOLET, 1);
     const int16_t y0 = 120, h = 36, w = 154;
     addBtn({4, y0, w, h}, "Networks", B_SCAN);
     addBtn({162, y0, w, h}, "Hidden", B_HIDDEN);
+#ifdef ESCAPE_CLOUD
+    addBtn({4, (int16_t)(y0 + 40), w, h}, "Hotspot", B_HOTSPOT, ui::VIOLET, 2, !panel::physical);   // offline mode runs its own
+#else
     addBtn({4, (int16_t)(y0 + 40), w, h}, "Hotspot", B_HOTSPOT, ui::VIOLET);
+#endif
     addBtn({162, (int16_t)(y0 + 40), w, h}, "QR code", B_QR, ui::VIOLET);
     addBtn({4, (int16_t)(y0 + 80), w, h}, "Forget", B_FORGET, ui::CORAL);
     addBtn({162, (int16_t)(y0 + 80), w, h}, "Exit", B_EXIT, ui::GREEN);
@@ -513,13 +540,18 @@ class WifiSettingsUi {
     header("Open the dashboard");
     addBtn({4, 206, 312, 32}, "Back", B_BACK);
     drawButtons();
-    if (!wifi_ui_detail::drawQr(g(), 8, 34, 168, ADMIN_ORIGIN)) {
+#ifdef ESCAPE_CLOUD
+    const char *site = SITE_URL;                       // the website on Firebase Hosting
+#else
+    const char *site = ADMIN_ORIGIN;
+#endif
+    if (!wifi_ui_detail::drawQr(g(), 8, 34, 168, site)) {
       text(8, 40, "Open the dashboard:", 1, ui::MUTED);
     }
     text(186, 48, "Scan with a phone", 1, ui::MUTED);
     text(186, 80, "Secure dashboard", 1, ui::CYAN);
     g().setTextSize(1); g().setTextColor(ui::TEXT); g().setCursor(186, 102);
-    wifi_ui_detail::printSsid(g(), ADMIN_ORIGIN, 21);
+    wifi_ui_detail::printSsid(g(), site, 21);
   }
 
   /* ----- touch calibration: tap 3 crosses ----- */

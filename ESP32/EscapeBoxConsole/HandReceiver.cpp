@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <esp_idf_version.h>
 #include <esp_now.h>
+#include <esp_timer.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -12,6 +13,7 @@ struct RxItem {
   uint8_t data[sizeof(HandMsg)];
   int16_t len;          // -1 = wrong sender
   int8_t rssi;
+  int64_t rxUs;         // esp_timer_get_time() when the radio delivered it
 };
 
 static QueueHandle_t s_queue = nullptr;
@@ -19,6 +21,9 @@ static uint32_t s_overflow = 0;   // touched with atomics: the callback runs on 
 static uint32_t s_hbSkipped = 0;  // heartbeats skipped to keep room for steps and presses
 static uint8_t s_allowed[6];
 static bool s_filter = false;
+static volatile HandRawFilter s_rawFilter = nullptr;
+
+void HandReceiver::setRawFilter(HandRawFilter f) { s_rawFilter = f; }
 
 // Runs in the Wi-Fi task: copy and leave. No Serial, no game logic here.
 #if ESP_IDF_VERSION_MAJOR >= 5
@@ -29,9 +34,13 @@ static void onRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len
 static void onRecv(const uint8_t* mac, const uint8_t* data, int len) {
   const int8_t rssi = 0;
 #endif
+  const int64_t rxUs = esp_timer_get_time();
+  const HandRawFilter raw = s_rawFilter;
+  if (raw && raw(mac, data, len)) return;    // e.g. a developer ping: not a hand message
   if (!s_queue) return;
   RxItem it;
   it.rssi = rssi;
+  it.rxUs = rxUs;
   if (s_filter && memcmp(mac, s_allowed, 6) != 0) {
     it.len = -1;
   } else {
@@ -92,6 +101,7 @@ InputEvent HandReceiver::poll(uint32_t nowMs) {
     HandMsg m;
     memcpy(&m, it.data, sizeof(m));
     lastRssi_ = it.rssi;
+    lastRxUs_ = it.rxUs;
     if (it.rssi != 0 && (worstRssi_ == 0 || it.rssi < worstRssi_)) worstRssi_ = it.rssi;
     const InputEvent e = tracker_.onMessage(m, nowMs);
     if (e != InputEvent::None) {

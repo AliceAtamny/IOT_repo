@@ -368,11 +368,22 @@
   }
 
   /* ---------- the live dashboard link (same callbacks as the WebSocket link) ---------- */
-  function consoleLink(handlers) {
+  /* perf (optional, developer-only ?debug): perf(name, ms) records a timing taken
+   * on this browser's clock (performance.now()). Nothing is sent anywhere. */
+  function consoleLink(handlers, perf) {
     let open = false, last = null, lastSeq = null, offset = 0, connected = false, nextId = 0;
+    let everConnected = false, droppedAt = 0;
     const STALE_MS = 15000;
     db.ref('.info/serverTimeOffset').on('value', s => { offset = s.val() || 0; });
-    db.ref('.info/connected').on('value', s => { connected = !!s.val(); update(); });
+    db.ref('.info/connected').on('value', s => {
+      const now = !!s.val();
+      if (perf && now && !connected) {
+        if (!everConnected) perf('rtdb.connect', performance.now());   // since the page started
+        else if (droppedAt) perf('rtdb.reconnect_outage', performance.now() - droppedAt);
+        everConnected = true; droppedAt = 0;
+      } else if (perf && !now && connected) droppedAt = performance.now();
+      connected = now; update();
+    });
     function update() {
       const fresh = connected && last && Date.now() + offset - (last.updatedAt || 0) < STALE_MS;
       if (fresh && !open) { open = true; handlers.onOpen(); handlers.onMessage({ type: 'state', ...last }); }
@@ -406,7 +417,8 @@
         if (obj.confirm === true) entry.confirm = true;
         if (obj.cmd === 'SET_TIME') entry.seconds = obj.seconds;
         if (obj.cmd === 'LEVEL') entry.level = obj.level;   // difficulty 1-3 of the next game
-        inbox(entry).then(key => answer(key)).then(async ack => {
+        const writeAt = perf ? performance.now() : 0;
+        inbox(entry).then(key => { if (perf) perf('rtdb.cmd_write_confirmed', performance.now() - writeAt); return answer(key); }).then(async ack => {
           await audit(obj.cmd, last.sessionId || 'console', ack.ok ? 'applied' : 'denied', { reason: ack.reason });
           handlers.onMessage({ type: 'ack', id, cmd: obj.cmd, ok: !!ack.ok, ...(ack.reason ? { reason: ack.reason } : {}) });
         }).catch(e => {

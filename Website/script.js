@@ -201,6 +201,7 @@ function createSimulatedConsole() {
   const firebase = {};          // pretend /sessions/<sessionId>
   let lastEnded = null;         // { sessionId, result, resultSaved } shown in IDLE after RESET
   let pauses = 0, activeSec = 0;
+  let handPaused = false;       // the pause came from a lost hand link (firmware: handPaused)
   let consoleOnline = true, uploading = false;
   let tiltTimer = null, autoTimer = null, periodicTimer = null;
   let autopilotListener = null;  // SimPanel callback, keeps the button in sync
@@ -276,7 +277,7 @@ function createSimulatedConsole() {
         robotX: CONFIG.START.x, robotY: CONFIG.START.y, moves: 0, wallHits: 0,
         tilt: 'NONE', result: null, resultSaved: null
       });
-      pauses = 0; activeSec = 0;
+      pauses = 0; activeSec = 0; handPaused = false;
     },
     PAUSE() {
       if (st.state !== 'RUNNING') return 'INVALID_STATE';
@@ -288,6 +289,7 @@ function createSimulatedConsole() {
     },
     RESET() {                            // allowed in any state; upload queue untouched
       stopAutopilot();
+      handPaused = false;
       chosenTime = 0;
       newMaze(st.level);                 // same level, a new maze
       Object.assign(st, {
@@ -370,13 +372,20 @@ function createSimulatedConsole() {
     },
     pressButton() {                                    // CONFIRM over ESP-NOW
       if (!st.handConnected || st.state !== 'WAIT_READY') return false;
-      st.state = 'RUNNING'; sendEvent('PLAYER_READY'); sendState(); schedulePeriodic();
+      st.state = 'RUNNING'; handPaused = false; sendEvent('PLAYER_READY'); sendState(); schedulePeriodic();
       return true;
     },
+    /* Like handLinkLost() / handLinkUp() in the firmware: a running game pauses by
+     * itself and continues only through WAIT_READY (link back + button press). */
     setHandConnected(on) {
       if (st.handConnected === on) return;
       st.handConnected = on; if (!on) st.tilt = 'NONE';
-      sendEvent(on ? 'HAND_CONNECTED' : 'HAND_DISCONNECTED'); sendState();
+      sendEvent(on ? 'HAND_CONNECTED' : 'HAND_DISCONNECTED');
+      if (!on && st.state === 'RUNNING') {
+        stopAutopilot(); st.state = 'PAUSED'; pauses += 1; handPaused = true; sendEvent('AUTO_PAUSED');
+      } else if (!on && st.state === 'WAIT_READY') handPaused = true;
+      if (on && handPaused && st.state === 'PAUSED') st.state = 'WAIT_READY';
+      sendState(); schedulePeriodic();
     },
     setInternet(on) {
       if (st.firebaseConnected === on) return;
@@ -441,7 +450,21 @@ function createSimulatedConsole() {
  *   - each attempt has a number; callbacks of an old socket are ignored */
 function createConsoleLink(handlers, sim) {
   // Firebase Hosting: the console is reached through the Realtime Database (cloud.js).
-  if (window.EscapeCloud && !CONFIG.SIMULATION) return window.EscapeCloud.consoleLink(handlers);
+  if (window.EscapeCloud && !CONFIG.SIMULATION) {
+    if (!Perf.on) return window.EscapeCloud.consoleLink(handlers);
+    Perf.useCloud();                                   // developer timings (?debug): same hooks as the WebSocket
+    Perf.wsAttempt();
+    return window.EscapeCloud.consoleLink({
+      onOpen() { Perf.wsOpen(); handlers.onOpen(); },
+      onClose() { Perf.wsLost(); handlers.onClose(); },
+      onMessage(msg) {
+        const rxAt = performance.now();
+        Perf.received(msg, rxAt);
+        handlers.onMessage(msg);
+        Perf.handled(msg, rxAt);
+      }
+    }, Perf.hook);
+  }
   let conn = null, open = false, attempt = 0, lastRx = 0;
   const wsUrl = (OFFLINE_LOCAL ? 'ws://' : 'wss://') + CONSOLE_HOST + CONFIG.WS_PATH;
   let offlineNoticeShown = false;
@@ -588,21 +611,34 @@ function createConsoleLink(handlers, sim) {
  *                          INCLUDES the configured RECONNECT_MS wait (3000 ms); after the
  *                          STALE_MS watchdog it reconnects at once, but the 6 s of silence
  *                          before the watchdog fired are NOT included. Not a network time.
+ * Website on Firebase Hosting (cloud mode) the same metrics are named cloud.*
+ * (cloud.cmd->ack = written to RTDB, read by the console's next inbox poll,
+ * acked, ack read back: a full round trip through Firebase), plus:
+ *   cloud.console_online   page asked for the console link -> first fresh console state
+ *   rtdb.connect           page start -> Realtime Database connected (.info/connected)
+ *   rtdb.reconnect_outage  RTDB disconnected -> connected again
+ *   rtdb.cmd_write_confirmed command handed to the SDK -> the server confirmed the write
+ *   hosting.ttfb / hosting.page_load / hosting.asset   Navigation and Resource Timing of
+ *                          the page from Firebase Hosting (page.* when served elsewhere)
+ *   game.end->result_saved_seen  GOAL_REACHED/TIME_UP event -> RESULT_SAVED event, as
+ *                          this browser saw them (both on its clock)
  * Not measured: one-way console->browser time (needs synchronized clocks).
- * Console: escapePerf.report(), escapePerf.reset(), escapePerf.csv() */
+ * Console (DevTools): escapePerf.report(), .reset(), .csv(), .download() (CSV file) */
 const Perf = (() => {
   const on = CONFIG.DEBUG_MODE && !CONFIG.SIMULATION;
   const noop = () => {};
   if (CONFIG.DEBUG_MODE && CONFIG.SIMULATION) {
     console.info('[PERF] simulation mode: no measurements (the simulator\'s delays are made up). Open the page from the console with ?debug.');
   }
-  if (!on) return { on: false, commandSent: noop, received: noop, handled: noop, wsAttempt: noop, wsOpen: noop, wsLost: noop };
+  if (!on) return { on: false, commandSent: noop, received: noop, handled: noop, wsAttempt: noop, wsOpen: noop, wsLost: noop, useCloud: noop, hook: null };
 
   const WINDOW = 500;                 // samples kept per metric for the P95
   const metrics = new Map();
   const pending = new Map();          // command id -> { cmd, sentAt }
   let awaitingState = null;           // { sentAt } of the last ok-acked command
   let attemptAt = 0, lostAt = 0;
+  let T = 'ws';                       // metric prefix: 'ws' (WebSocket) or 'cloud' (Firebase)
+  let endAt = 0;                      // GOAL_REACHED / TIME_UP seen, waiting for RESULT_SAVED
 
   function record(name, ms) {
     if (!(ms >= 0)) return;
@@ -632,8 +668,33 @@ const Perf = (() => {
         [r.metric, r.n, r.avg_ms, r.min_ms, r.max_ms, r.p95_ms].join(','))).join('\n');
       console.log(text);
       return text;
+    },
+    /** Saves the CSV as a file (browser download). Nothing is uploaded anywhere. */
+    download() {
+      const text = this.csv();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text + '\n'], { type: 'text/csv' }));
+      a.download = `escapebox-perf-${T}-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      return a.download;
     }
   };
+  // Page delivery (Firebase Hosting or the console/gateway): browser Navigation and
+  // Resource Timing, read once after the load event. Real measurements of this page load.
+  const where = /\.web\.app$|\.firebaseapp\.com$/.test(location.hostname) ? 'hosting' : 'page';
+  function pageTimings() {
+    const nav = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+    if (nav) {
+      if (nav.responseStart > 0) record(where + '.ttfb', nav.responseStart - nav.requestStart);
+      if (nav.loadEventEnd > 0) record(where + '.page_load', nav.loadEventEnd - nav.startTime);
+    }
+    (performance.getEntriesByType ? performance.getEntriesByType('resource') : [])
+      .filter((r) => r.name.startsWith(location.origin) && r.duration > 0)
+      .forEach((r) => record(where + '.asset', r.duration));
+  }
+  if (document.readyState === 'complete') setTimeout(pageTimings, 0);
+  else window.addEventListener('load', () => setTimeout(pageTimings, 0), { once: true });
   console.info('[PERF] DEBUG_MODE on. Measurements print here. Use escapePerf.report() / .csv() / .reset()');
 
   const afterFrame = (fn) => requestAnimationFrame(() => fn(performance.now()));
@@ -642,11 +703,16 @@ const Perf = (() => {
     commandSent(id, cmd) { pending.set(id, { cmd, sentAt: performance.now() }); },
     /** A message arrived (rxAt taken in onmessage, before JSON.parse). */
     received(msg, rxAt) {
+      if (msg.type === 'event') {
+        if (msg.event === 'GOAL_REACHED' || msg.event === 'TIME_UP') endAt = rxAt;
+        else if (msg.event === 'RESULT_SAVED' && endAt) { record('game.end->result_saved_seen', rxAt - endAt); endAt = 0; }
+        return;
+      }
       if (msg.type !== 'ack') return;
       const p = pending.get(msg.id);
       if (!p) return;
       pending.delete(msg.id);
-      record('ws.cmd->ack', rxAt - p.sentAt);
+      record(T + '.cmd->ack', rxAt - p.sentAt);
       if (msg.ok) awaitingState = { sentAt: p.sentAt };
     },
     /** The dashboard finished handling the message (render() is synchronous). */
@@ -656,21 +722,24 @@ const Perf = (() => {
       record('ui.state_rx->rendered', done - rxAt);
       const cmd = awaitingState;
       awaitingState = null;
-      if (cmd) record('ws.cmd->state_rendered', done - cmd.sentAt);
+      if (cmd) record(T + '.cmd->state_rendered', done - cmd.sentAt);
       if (document.hidden) return;              // hidden tabs pause animation frames: not a real delay
       afterFrame((t) => {
         record('ui.state_rx->next_frame', t - rxAt);
-        if (cmd) record('ws.cmd->next_frame', t - cmd.sentAt);
+        if (cmd) record(T + '.cmd->next_frame', t - cmd.sentAt);
       });
     },
     wsAttempt() { attemptAt = performance.now(); },
     wsOpen() {
       const now = performance.now();
-      if (attemptAt) record('ws.handshake', now - attemptAt);
-      if (lostAt) record('ws.reconnect_outage', now - lostAt);
+      if (attemptAt) record(T === 'cloud' ? 'cloud.console_online' : 'ws.handshake', now - attemptAt);
+      if (lostAt) record(T + '.reconnect_outage', now - lostAt);
       attemptAt = 0; lostAt = 0;
     },
-    wsLost() { if (!lostAt) lostAt = performance.now(); pending.clear(); awaitingState = null; }
+    wsLost() { if (!lostAt) lostAt = performance.now(); pending.clear(); awaitingState = null; },
+    useCloud() { T = 'cloud'; },
+    /** For cloud.js: Firebase timings measured there (rtdb.*), on this browser's clock. */
+    hook: (name, ms) => record(name, ms)
   };
 })();
 
@@ -821,6 +890,7 @@ function createDashboard() {
     GOAL_REACHED: () => 'The robot reached the reactor!',
     TIME_UP: () => 'Time is up',
     HAND_DISCONNECTED: () => 'Hand module disconnected',
+    AUTO_PAUSED: () => 'Game paused automatically: the hand module lost its connection',
     HAND_CONNECTED: () => 'Hand module connected again',
     RESULT_SAVED: (e) => `Result ${e.sessionId || ''} saved to Firebase`
   };
@@ -834,7 +904,7 @@ function createDashboard() {
 
     if (ev.event === 'WALL_HIT') pulse(ui.robot, 'bump', 450), pulse(ui.board, 'hit', 450);
     if (ev.event === 'PLAYER_IDENTIFIED') pulse(ui.playerBox, 'flash', 1000);
-    if (ev.event === 'CARD_UNKNOWN' || ev.event === 'HAND_DISCONNECTED') toast(text, 'warn');
+    if (ev.event === 'CARD_UNKNOWN' || ev.event === 'HAND_DISCONNECTED' || ev.event === 'AUTO_PAUSED') toast(text, 'warn');
     if (ev.event === 'PLAYER_READY' || ev.event === 'HAND_CONNECTED' || ev.event === 'RESULT_SAVED') toast(text);
     if (ev.event === 'RESULT_SAVED' && snapshot && snapshot.sessionId === ev.sessionId) { snapshot.saved = true; render(); }
   }
@@ -1049,8 +1119,10 @@ function createDashboard() {
       hint = {
         IDLE: st.playerId ? `Press Start when ${nameOf()} is ready.` : 'Start unlocks once a player is logged in.',
         RUNNING: 'Pause freezes the timer and the maze.',
-        PAUSED: 'Resume asks the player to confirm with the hand-module button.',
-        WAIT_READY: 'Waiting for the hand-module button. Reset is still available.',
+        PAUSED: st.handConnected ? 'Resume asks the player to confirm with the hand-module button.'
+          : 'Paused automatically: the hand module is disconnected. When it reconnects, the player presses its button to continue.',
+        WAIT_READY: st.handConnected ? 'Waiting for the hand-module button. Reset is still available.'
+          : 'Waiting for the hand module to reconnect, then for its button. Reset is still available.',
         ENDED: 'Press Reset to prepare the next game. The result is kept for upload.'
       }[st.state] || '';
     }

@@ -14,12 +14,15 @@
  * mistaken for game packets, whatever format the hand-module packets get.
  *
  * ROLES
- *   Console (responder): answers pings. EscapeBoxConsole.ino calls
- *     espNowPerfBeginResponder() in DEBUG_MODE. Until Jawad's ESP-NOW receiver
- *     exists, this module registers its own receive callback. When the real
- *     receiver is added: #define ESPNOW_PERF_OWN_CALLBACK 0 and call
- *     espNowPerfHandleRx(mac, data, len) first in the real callback (it returns
- *     true for perf packets, which the game must then ignore).
+ *   Console (responder): answers pings. A board has ONE ESP-NOW receive
+ *     callback, and on the console it belongs to the hand receiver
+ *     (HandReceiver.cpp). EscapeBoxConsole.ino therefore calls
+ *     HandReceiver::setRawFilter(espNowPerfHandleRx) and then
+ *     espNowPerfBeginResponder(false): the receiver passes every packet to
+ *     espNowPerfHandleRx() first, which answers pings and returns true for perf
+ *     packets (the game never sees them). Registering a second callback would
+ *     silently replace the hand receiver's and lose every move (the old bug).
+ *     Stand-alone sketches without a hand receiver use espNowPerfBeginResponder(true).
  *   Pinger (hand module, or ESP32/EspNowPerfTest for now): espNowPerfPingerBegin(),
  *     then espNowPerfPingerLoop() in loop(). Measures, on its own clock:
  *       espnow.rtt               ping sent -> pong received
@@ -176,14 +179,16 @@ inline void recvCb(const uint8_t *mac, const uint8_t *data, int len) { espNowPer
 #endif
 }  // namespace espnow_perf_detail
 
-/** Console: start answering pings. Call after WiFi is connected (ESP-NOW then
- *  works on the access point's channel). Prints what the pinger needs. */
-inline bool espNowPerfBeginResponder() {
+/** Console: start answering pings. Call after WiFi is started (ESP-NOW then
+ *  works on the access point's channel). ownCallback = false: another module
+ *  (the hand receiver) already started ESP-NOW and passes packets to
+ *  espNowPerfHandleRx() from its own callback, so nothing is registered here. */
+inline bool espNowPerfBeginResponder(bool ownCallback = ESPNOW_PERF_OWN_CALLBACK) {
   using namespace espnow_perf_detail;
-  if (esp_now_init() != ESP_OK) { Serial.println("[PERF] ESP-NOW init failed: no ESP-NOW measurements"); return false; }
-#if ESPNOW_PERF_OWN_CALLBACK
-  esp_now_register_recv_cb(recvCb);
-#endif
+  if (ownCallback) {
+    if (esp_now_init() != ESP_OK) { Serial.println("[PERF] ESP-NOW init failed: no ESP-NOW measurements"); return false; }
+    esp_now_register_recv_cb(recvCb);
+  }
   st().responder = true;
   Serial.printf("[PERF] ESP-NOW ping responder ready. Console MAC %s, WiFi channel %d\n",
                 WiFi.macAddress().c_str(), WiFi.channel());
@@ -269,6 +274,8 @@ inline void espNowPerfReport() {
                   (s.macOk + s.macFail) ? 100.0 * s.macFail / (s.macOk + s.macFail) : 0.0,
                   (unsigned long)s.pongs, (unsigned long)s.lost, settled ? 100.0 * s.lost / settled : 0.0,
                   (unsigned long)settled, (unsigned long)s.late, (unsigned long)s.dup);
+    perfLossLine("espnow.ping_no_pong", s.pongs, s.lost);
+    perfLossLine("espnow.ping_mac_failed", s.macOk, s.macFail);
     Serial.println("[PERF] note: one-way latency is not measured; espnow.rtt/2 is only an estimate");
   }
   if (x.responder) Serial.printf("[PERF] espnow responder: pings answered %lu, pong send errors %lu\n",
@@ -282,7 +289,7 @@ inline void espNowPerfReport() {
 inline bool espNowPerfHandleRx(const uint8_t *, const uint8_t *, int) { return false; }
 inline void espNowPerfTrackSeq(uint32_t) {}
 inline void espNowPerfOnSendStatus(bool) {}
-inline bool espNowPerfBeginResponder() { return false; }
+inline bool espNowPerfBeginResponder(bool = true) { return false; }
 inline void espNowPerfReport() {}
 inline void espNowPerfReset() {}
 #endif  // DEBUG_MODE

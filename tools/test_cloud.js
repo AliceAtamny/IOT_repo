@@ -36,8 +36,8 @@ function world(t) {
   t.after(() => clearInterval(loop));
   return {fb, sim, clock, advance: ms => { offset += ms; }};
 }
-async function open(t, w, name) {
-  const {window: win} = new JSDOM(page(name), {url:'https://escape-box.web.app/' + name, runScripts:'outside-only', pretendToBeVisual:true});
+async function open(t, w, name, query = '') {
+  const {window: win} = new JSDOM(page(name), {url:'https://escape-box.web.app/' + name + query, runScripts:'outside-only', pretendToBeVisual:true});
   t.after(() => win.close());
   win.firebase = w.fb.firebase;
   win.ESCAPE_SITE = {facilitatorEmail:USERS.facuid.email, adminEmail:USERS.adminuid.email};
@@ -310,4 +310,23 @@ test('difficulty: facilitator picks level 1-3 before the game, maze and timer fo
   const audit = Object.values(w.fb.get('audit'));
   assert(audit.some(a => a.op === 'LEVEL' && a.status === 'applied' && a.uid === 'facuid'));
   assert(audit.some(a => a.op === 'LEVEL' && a.status === 'denied' && a.reason === 'INVALID_STATE'));
+});
+
+test('developer timings in cloud mode (?debug): Firebase round trips measured, CSV export, nothing shown on the page', async t => {
+  const w = world(t);
+  await w.fb.auth.signInWithEmailAndPassword(USERS.facuid.email, 'fac-pass');
+  const logs = [];
+  const d = await open(t, w, 'index.html', '?debug');
+  d.win.console.log = (...a) => logs.push(a.join(' '));
+  d.win.console.table = () => {};
+  assert.equal(typeof d.win.escapePerf, 'object');
+  const btn = level => d.win.document.querySelector(`#levelPicker [data-level="${level}"]`);
+  await until(() => !btn(2).disabled);
+  btn(2).click();
+  await until(() => w.sim.game.level === 2 && logs.some(l => l.includes('cloud.cmd->ack')));
+  const csv = d.win.escapePerf.csv();
+  assert.match(csv, /^metric,n,avg_ms,min_ms,max_ms,p95_ms/);
+  for (const name of ['cloud.cmd->ack', 'rtdb.cmd_write_confirmed', 'cloud.console_online'])
+    assert.match(csv, new RegExp('^' + name.replace(/[.>-]/g, m => '\\' + m) + ',1,', 'm'), name);
+  assert(!/PERF|cmd->ack/.test(d.win.document.body.textContent));   // developer-only: console, not the page
 });

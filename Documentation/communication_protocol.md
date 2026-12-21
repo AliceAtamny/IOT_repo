@@ -112,7 +112,7 @@ The `state` message carries these fields (see §5 for the full message).
 |---|---|
 | `IDLE` | No game is running. A player is identified by scanning an RFID card. `START` is allowed only once a player is identified. |
 | `RUNNING` | The game is active. The timer runs and tilting the hand module moves the robot. |
-| `PAUSED` | The game is frozen by the facilitator. The timer is stopped and tilt is ignored. |
+| `PAUSED` | The game is frozen by the facilitator, or automatically because the hand module's ESP-NOW link was lost. The timer is stopped and tilt is ignored. |
 | `WAIT_READY` | The facilitator sent `RESUME`. The game stays frozen until the player presses the hand-module button (`CONFIRM`). |
 | `ENDED` | The robot reached the goal (`SUCCESS`) or the time ran out (`TIMEOUT`). The result is queued for upload to Firebase. |
 
@@ -139,13 +139,19 @@ The `state` message carries these fields (see §5 for the full message).
 | `RUNNING` | `PAUSE` command | `PAUSED` |
 | `PAUSED` | `RESUME` command | `WAIT_READY` |
 | `WAIT_READY` | `CONFIRM` from the hand-module button (ESP-NOW) | `RUNNING` |
-| `RUNNING` | Robot reaches (4,4) | `ENDED` (`result = SUCCESS`) |
+| `RUNNING` | Hand-module link lost (no message for 1 s) | `PAUSED` (automatic; events `HAND_DISCONNECTED`, `AUTO_PAUSED`) |
+| `PAUSED` (automatic) | Hand-module link back | `WAIT_READY` (event `HAND_CONNECTED`; the player confirms with a **new** button press) |
+| `RUNNING` | Robot reaches the reactor (`goalX`, `goalY`) | `ENDED` (`result = SUCCESS`) |
 | `RUNNING` | `timeLeft` reaches 0 | `ENDED` (`result = TIMEOUT`) |
 | any | `RESET` command | `IDLE` |
 
 A new game always starts from `IDLE`. After `ENDED`, the facilitator sends `RESET`, and the next player scans a card.
 
-If the hand module is disconnected during `WAIT_READY`, `CONFIRM` cannot arrive. The game stays in `WAIT_READY` until the link returns, or until the facilitator sends `RESET`.
+**Hand-module link lost** (`ESP32/hand_pause.h`, PC-tested):
+- During `RUNNING` the console pauses by itself: timer, robot and moves freeze, `pauses` counts it, and the website gets `HAND_DISCONNECTED`, `AUTO_PAUSED` and a `state` with `PAUSED` and `handConnected: false`. The TFT shows "HAND UNIT LOST".
+- When the link returns, an automatically paused game moves to `WAIT_READY` (the existing `RESUME` path). Play continues only after a **new** press of the hand-module button. A press made before the link came back (a radio resend, or one queued during the outage) is ignored; "before" is decided with the hand unit's own `bootId` and `uptimeMs`, so the two boards' clocks are never compared. Steps move the robot only in `RUNNING`, and duplicates are dropped by sequence number.
+- A pause the facilitator made is never resumed by the link coming back. The facilitator may still send `RESUME` (→ `WAIT_READY`) or `RESET` while the link is down.
+- During `WAIT_READY`, `CONFIRM` cannot arrive while the link is down: the game stays in `WAIT_READY` until the link returns and the player presses, or until `RESET`.
 
 ---
 
@@ -238,7 +244,8 @@ For `BAD_JSON` the console cannot read the `id` or `cmd`, so it sends `"id": -1`
 | `PLAYER_READY` | — | The hand-module button sent `CONFIRM` in `WAIT_READY`. The game is running again. |
 | `GOAL_REACHED` | — | The robot reached the exit. |
 | `TIME_UP` | — | The timer reached 0. |
-| `HAND_DISCONNECTED` / `HAND_CONNECTED` | — | The ESP-NOW link to the hand module was lost or restored. In the POC this is reported only; the game does not pause automatically. |
+| `HAND_DISCONNECTED` / `HAND_CONNECTED` | — | The ESP-NOW link to the hand module was lost (no message for 1 s) or restored. |
+| `AUTO_PAUSED` | — | Sent right after `HAND_DISCONNECTED` when a running game was paused because of it (§4). |
 | `RESULT_SAVED` | `sessionId` (string) | Firebase confirmed the write of that session's result. This is also sent for a result that was queued before a later `RESET` or `START`. |
 
 The `state` message always holds the full truth. An `event` only adds context, so the website must not rebuild the game state from events.

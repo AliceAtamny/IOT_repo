@@ -49,8 +49,16 @@
 #define HAND_LOG_EVENTS         1      // 1 = print every step / press on Serial
 #endif
 
+// A packet filter that runs FIRST in the radio callback (Wi-Fi task: copy-only,
+// no Serial). Return true when the packet was handled and is not a hand message,
+// e.g. espNowPerfHandleRx() for the developer-only ESP-NOW ping (DEBUG_MODE).
+// One receive callback per board: this is how other ESP-NOW users share it.
+typedef bool (*HandRawFilter)(const uint8_t* mac, const uint8_t* data, int len);
+
 class HandReceiver {
  public:
+  // Install before or after begin(); nullptr removes it.
+  static void setRawFilter(HandRawFilter f);
   // allowedMac = only accept this hand unit (nullptr = any board of group 6).
   bool begin(const uint8_t* allowedMac = nullptr);
 
@@ -62,6 +70,9 @@ class HandReceiver {
   const HandLinkTracker& tracker() const { return tracker_; }
   HandLinkTracker& tracker() { return tracker_; }
   int8_t lastRssi() const { return lastRssi_; }   // signal strength, dBm (range test)
+  // When the radio delivered the message whose event poll() just returned:
+  // esp_timer_get_time() microseconds, this board's clock (developer timing).
+  int64_t lastRxUs() const { return lastRxUs_; }
   int8_t worstRssi() const { return worstRssi_; }
   uint8_t channel() const;
   void printStatus(uint32_t nowMs) const;          // technician mode / 's' key
@@ -69,4 +80,5 @@ class HandReceiver {
  private:
   HandLinkTracker tracker_{HAND_LINK_TIMEOUT_MS};
   int8_t lastRssi_ = 0, worstRssi_ = 0;
+  int64_t lastRxUs_ = 0;
 };

@@ -2,6 +2,8 @@
 
 **Group 6 · IoT Escape Box · console ESP32 + 2.8" ILI9341 touch screen**
 
+> **Default cloud build (ESCAPE_CLOUD, website on Firebase Hosting):** the touchscreen manages Wi-Fi without any gateway. **Online:** hold the screen 3 s (or BOOT 3 s) on the idle screen → sign in with an **admin** email and password; the console checks them with Firebase itself (`cloud_panel.h`) and opens the Wi-Fi screen. Facilitators and players are refused; 5 wrong passwords lock the sign-in for 60 s; each sign-in and change is written to `/audit` (source `touch`, target = the admin's uid). **Offline:** hold **BOOT** 3 s → offline access screen → **Wi-Fi setup** (physical access inside the box, the same rule as the offline access code; recorded in the offline audit log and uploaded later). Both: only Wi-Fi, never during a game (also not while paused), same screens, keyboard, calibration and colours as before. The website's *Account & settings → Wi-Fi* works too (admins). See section 5 G.
+>
 > **Access control changed.** The admin PIN described in earlier versions is gone. Wi-Fi settings are for **signed-in admins** only, through the HTTPS gateway (website *Account & settings → Wi-Fi*, or the touchscreen after signing in). See [admin_management.md](admin_management.md). Without the gateway: USB (`tools/provision_device.py PORT --update-wifi`) or the offline dashboard ([offline_mode.md](offline_mode.md)).
 
 After the one-time installation below, the console can move to any 2.4 GHz network from its own touch screen or from the website. Nothing has to be edited, rebuilt or reflashed on **either** ESP32: the hand unit finds the console's new channel by itself.
@@ -96,6 +98,13 @@ From then on: **no code changes, rebuilds or reflashing to change networks.**
 2. Offline mode: wait for "OFFLINE" on the bottom line, hold **BOOT** 3 s, join `EscapeBox-Offline`, open `http://192.168.4.1/`, enter the code, *Console Wi-Fi*. During a game → "Finish or reset the game first".
 3. After reconnecting, the audit log shows `offline.wifi` (source offline).
 
+**G. Touchscreen in the default cloud build (no gateway)**
+1. Online, IDLE: hold the screen 3 s → sign in with a **facilitator** account → "Admin account required for Wi-Fi settings". With a wrong password 5 times → "Too many wrong passwords. Wait 60 s."
+2. Sign in as an **admin** → the Wi-Fi screen opens directly (no Home button: other administration is on the website). Networks → choose → password → "Change network?" → Yes. Wrong password → previous network kept. Right one → connected, used again after a restart. The website's audit log shows `touch.login` and `touch.wifiConnect` with the admin's uid.
+3. Start a game from the website while the settings are open → they close. Pause the game, hold the screen or BOOT 3 s → nothing opens.
+4. Offline (router off, bottom line "OFFLINE"): hold the screen 3 s → "Offline · Hold the BOOT button 3 s, then tap Wi-Fi setup". Hold BOOT 3 s → offline access screen → **Wi-Fi setup** → the same Wi-Fi screen without sign-in (Hotspot disabled: offline mode runs its own). Choose the working network → connected → when online, the audit log shows `offline.wifi`.
+5. The Serial Monitor never shows a password; after closing the settings, sign in again is required.
+
 **D. ESP-NOW re-sync (needs the hand unit)**
 1. Hand unit linked (`[link]` acks in its Serial Monitor). Move the console to a network on a **different channel**.
 2. The hand unit prints `console not answering: searching channels` and then `console found on channel N`. Note how long it took. Tilt input works again with no reflash.
@@ -118,7 +127,8 @@ From then on: **no code changes, rebuilds or reflashing to change networks.**
 - [ ] Partition scheme set to Minimal SPIFFS; board provisioned over USB
 - [ ] Boots and reconnects to the saved network after a restart
 - [ ] Touch calibration done and saved (survives restart)
-- [ ] Settings need an admin sign-in (screen and website); BOOT never bypasses it; changes appear in the audit log
+- [ ] Settings need an admin sign-in (screen and website); online, BOOT never bypasses it; changes appear in the audit log
+- [ ] Cloud build: touchscreen admin sign-in checked with Firebase; facilitator refused; offline BOOT → Wi-Fi setup works without internet
 - [ ] Settings can't be opened while a game is running, and close if a game starts
 - [ ] Scan shows networks with signal and lock; hidden network works
 - [ ] Keyboard: three modes, all characters reachable, text kept between modes, backspace/space/clear/cancel/OK/eye work
