@@ -69,9 +69,9 @@ inline void generate(Maze &m, uint8_t n, Rnd rnd) {
 
 /* One hex digit per cell; out must hold n*n+1 characters. */
 inline void encode(const Maze &m, char *out) {
-  static const char HEX[] = "0123456789ABCDEF";
+  static const char DIGITS[] = "0123456789ABCDEF";
   const uint8_t total = m.n * m.n;
-  for (uint8_t i = 0; i < total; i++) out[i] = HEX[m.cells[i] & 15];
+  for (uint8_t i = 0; i < total; i++) out[i] = DIGITS[m.cells[i] & 15];
   out[total] = 0;
 }
 
