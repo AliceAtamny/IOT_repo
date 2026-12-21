@@ -134,3 +134,18 @@ git config core.hooksPath tools/git-hooks
 It refuses commits with stale sketch-folder copies or a secrets file. If a
 secret was ever committed, change it at its source (Firebase account password,
 Wi-Fi password, service-account key) before anything else.
+
+## 9. Testing without hardware
+
+- `cd backend && npm test` runs `test-e2e.js`: the real HTTPS/WSS gateway, a
+  simulated console on `/device` (`backend/console-simulator.js`) and in-memory
+  Firebase doubles. It signs in as admin, facilitator and player and checks
+  accounts, player creation with a card scan, live control, Wi-Fi, history,
+  the touchscreen, the audit log and the timeouts. No Firebase project or
+  hardware is used. It needs `openssl` for a throw-away certificate.
+- Against your real gateway (still no hardware): `cd backend && node console-simulator.js`.
+  It signs in with the **device** account (typed hidden) and acts as the console.
+  Type `card <UID>` to tap a card, `end success`, `status`, `quit`. The simulator
+  follows the console's protocol and checks; it is not the firmware, so the
+  hardware tests in [offline_mode.md](offline_mode.md) and
+  [wifi_configuration.md](wifi_configuration.md) are still needed.

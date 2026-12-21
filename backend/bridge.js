@@ -77,7 +77,10 @@ function createBridge({security,domain,db}) {
       if (c.ws.readyState!==1) return;
       const a=await security.authorize(c.key);
       if (a.role!=='admin' && !(a.role==='facilitator' && a.permissions.includes('sessions'))) return c.ws.close(4403);
-      if (!may(a,'sessions',scope)) {
+      // An ack goes only to the browser that sent the command (route) and holds no
+      // player data. Its scope is the player AFTER the command, so a facilitator's
+      // RESET of an ended game would otherwise never be acknowledged.
+      if (msg.type!=='ack' && !may(a,'sessions',scope)) {
         if (c.last || msg.type==='state') { c.last=null; send(c.ws,{type:'state',state:'IDLE',playerId:null,playerName:null,
           sessionId:null,result:null,resultSaved:null,mazeSize:5,robotX:0,robotY:0,goalX:4,goalY:4,
           moves:0,wallHits:0,timeLimit:300,timeLeft:300,tilt:'NONE',handConnected:false,firebaseConnected:false}); }

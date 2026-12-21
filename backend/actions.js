@@ -91,8 +91,12 @@ function createActions({domain,security,box}) {
     const state=box.current();
     check(state);
     const anyScope = resetsAny(a,msg.cmd,state);
-    check(anyScope || may(a,'sessions',state.playerId));
     const target=state.playerId || '';
+    if (!(anyScope || may(a,'sessions',state.playerId))) {
+      // Refused here, before the console: still part of the record (G6).
+      await domain.audit(a.uid,msg.cmd,state.sessionId || 'console',{status:'denied',reason:'ACCESS_DENIED',source:'web'});
+      check(false);
+    }
     if (msg.cmd==='START') {
       check(target,409,'NO_PLAYER');
       const d=(await box.db.ref('playerDirectory').get()).val();
