@@ -118,6 +118,7 @@ char lastUnknownCard[24] = "";
 enum class LoginView : uint8_t { CHOICE, CHIP };
 LoginView loginView = LoginView::CHOICE;
 bool manualLogin = false;                   // identified with a password: chips are ignored until Change player / Reset
+uint32_t unknownSeenAt = 0;                 // last read of a chip that is not a player
 const char *loginNote = "";                 // one line under the two buttons
 const ui::Rect BTN_CHIP{20, 92, 200, 74}, BTN_MANUAL{20, 178, 200, 74},
                BTN_BACK{60, 262, 120, 36}, BTN_CHANGE{40, 278, 160, 26};   // portrait
@@ -588,6 +589,7 @@ void scanCard(const char *uid) {
   }
   clearIdentification();
   loginView = LoginView::CHIP;                         // that screen shows the "Card not active" message
+  unknownSeenAt = millis();
   if (!strcmp(lastUnknownCard, uid)) return;           // report an unknown card once, not every poll
   strlcpy(lastUnknownCard, uid, sizeof(lastUnknownCard));
   Serial.println("[RFID] card unavailable");
@@ -867,6 +869,9 @@ void loop() {
     if (game.timeLeft == 0) endGame(GameResult::TIMEOUT);
   }
   if (game.tilt != Tilt::NONE && millis() - tiltSince >= TILT_HOLD_MS) game.tilt = Tilt::NONE;
+
+  // Unknown chip: 5 s after it leaves the reader, back to Chip / Password.
+  if (game.state == GameState::IDLE && lastUnknownCard[0] && millis() - unknownSeenAt >= 5000) showLoginChoice();
 
   // Wi-Fi settings (administrators): they own the screen while open.
   if (offlineScreen.active()) {

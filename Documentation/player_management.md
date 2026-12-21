@@ -18,7 +18,7 @@ Select a player by name and ID. On the touchscreen use Prev and Next. Edit the n
 
 ## Login on the console: chip or username and password
 
-Before a game the console asks **Chip** or **Password**. Holding a known chip near the reader also works directly on that screen. *Password* opens the on-screen keyboard for the username, then the password. The gateway checks them (touch operation `playerLogin`), so this needs the gateway; offline, use the chip. After a password login chips are ignored until *Change player* or Reset.
+Before a game the console asks **Chip** or **Password**. Holding a known chip near the reader also works directly on that screen. *Password* opens the on-screen keyboard for the username, then the password. The gateway checks them (touch operation `playerLogin`), so this needs the gateway; offline, use the chip. After an error the console goes back to the Chip / Password screen: after 5 seconds, or at once with *OK*. An unknown chip does the same 5 seconds after it leaves the reader. After a password login chips are ignored until *Change player* or Reset.
 
 The **username** is the player's name (account or profile name, upper/lower case ignored) or the email of the player's account. If two players share a name, use the email.
 

@@ -2,7 +2,7 @@
 // (no chip): two keyboard pages, then the gateway checks them. Nothing is kept
 // on the console and the player gets no access to the settings screens.
 bool playerMode_ = false, closeAfterCal_ = false;
-bool retryPassword_ = false;            // "Try again" keeps the username after a wrong password
+uint32_t messageAt_ = 0;                // an error stays 5 s (or until OK), then back to Chip / Password
 char playerUser_[65] = "", playerFound_[23] = "";
 
 void playerField(TftKeyboard::Result result) {
@@ -35,16 +35,15 @@ void playerMessage(const char *heading, const char *detail, const char *detail2 
   text(8, 50, heading, 2, ui::CORAL);
   line(84, detail);
   line(100, detail2, ui::MUTED);
-  tile(4, "Try again", B_PLAYER_RETRY, ui::GREEN);
-  tile(5, "Back", B_EXIT);
+  tile(5, "OK", B_EXIT, ui::GREEN);
   drawButtons();
+  messageAt_ = millis();
 }
 
 void playerDeclined(const JsonDocument &d) {
   const char *code = d["code"] | "";
-  retryPassword_ = !strcmp(code, "WRONG_PASSWORD");
   Serial.printf("[LOGIN] refused: %s\n", *code ? code : "service");
-  if (retryPassword_)
+  if (!strcmp(code, "WRONG_PASSWORD"))
     playerMessage("Wrong password", "This player exists, but the password is wrong.", "Try again, or ask an administrator to reset it.");
   else if (!strcmp(code, "UNKNOWN_PLAYER"))
     playerMessage("Player not found", playerUser_, "is not in the system. Check the spelling.");

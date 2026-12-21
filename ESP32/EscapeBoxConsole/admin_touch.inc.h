@@ -47,7 +47,7 @@ void clearSession() {
 }
 void message(const char *heading, const char *detail, bool lock = false) {
   if (lock) clearSession();
-  if (playerMode_) { retryPassword_=false; playerMessage(heading,detail); return; }
+  if (playerMode_) { playerMessage(heading,detail); return; }
   go(Screen::MESSAGE);
   header(heading);
   text(8, 58, detail, 1, ui::TEXT);

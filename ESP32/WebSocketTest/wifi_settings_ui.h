@@ -110,6 +110,7 @@ class WifiSettingsUi {
     if (gameRunning || now - lastTouchMs_ > WIFI_UI_IDLE_CLOSE_MS) { close(); return true; }
     pollService(now);
     if (now - lastPoll_ >= 20) { lastPoll_ = now; pollTouch(); }
+    if (playerMode_ && screen_ == Screen::MESSAGE && now - messageAt_ >= 5000 && !down_) closeRequested_ = true;
     if (closeRequested_) { close(); return true; }
     if (now - lastTick_ >= 500) { lastTick_ = now; tick(); }
     return false;
@@ -129,7 +130,7 @@ class WifiSettingsUi {
     B_PREV, B_NEXT, B_NEW, B_NAME, B_ACTIVE, B_DELETE, B_SAVE, B_YES, B_NO,
     B_ROLE, B_EMAIL, B_LINKS, B_ASSIGN, B_LINK_DONE, B_ALLOW_PROFILES, B_ALLOW_SESSIONS,
     B_CARD, B_REVOKE, B_LEVEL, B_PROFILE_HISTORY, B_FILTER, B_MORE, B_REFRESH,
-    B_STANDARD, B_ADVANCED, B_EXPERT, B_PLAYER_RETRY, B_ROW0 = 100
+    B_STANDARD, B_ADVANCED, B_EXPERT, B_ROW0 = 100
   };
   struct Button { ui::Rect r; const char *label; uint8_t size; uint16_t accent; uint8_t id; bool enabled; };
 
@@ -164,7 +165,7 @@ class WifiSettingsUi {
     down_ = false; downCnt_ = upCnt_ = 0; waitRelease_ = false;
     g().fillScreen(ui::BG);
     active_ = false; closeRequested_ = false; kb_.wipe();
-    playerMode_ = closeAfterCal_ = retryPassword_ = false;
+    playerMode_ = closeAfterCal_ = false;
     playerUser_[0] = 0;
     tft_->setRotation(portrait_);
     Serial.println("[SETUP] settings closed");
@@ -300,7 +301,6 @@ class WifiSettingsUi {
 
   void onButton(uint8_t id) {
     if (id == B_EXIT) { closeRequested_ = true; return; }
-    if (playerMode_) { go(retryPassword_ ? Screen::PLAYER_PASS : Screen::PLAYER_NAME); return; }
     if (id == B_SIGN_IN) { go(Screen::SIGN_IN); return; }
     if (!signedIn_ || !panel::online()) { closeRequested_ = true; return; }
     if (id == B_HOME) { home(); return; }
