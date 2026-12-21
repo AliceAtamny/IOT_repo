@@ -20,13 +20,14 @@
 
 class TftKeyboard {
  public:
-  enum class Result : uint8_t { NONE, OK, CANCEL };
+  enum class Result : uint8_t { NONE, OK, CANCEL, BACK };
   enum class Mode : uint8_t { LOWER, UPPER, SYMBOLS };
 
-  /** title: shown above the field. masked: password (dots until the eye is pressed). */
+  /** title: shown above the field. masked: password (dots until the eye is pressed).
+   *  back: a "< Back" button left of the field (Result::BACK). */
   void open(Adafruit_GFX &g, const char *title, uint16_t maxLen, bool masked, const char *initial = "",
-            Mode mode = Mode::LOWER, bool canReveal = true) {
-    g_ = &g;
+            Mode mode = Mode::LOWER, bool canReveal = true, bool back = false) {
+    g_ = &g; back_ = back;
     strlcpy(title_, title, sizeof(title_));
     maxLen_ = min<uint16_t>(maxLen, sizeof(text_) - 1);
     masked_ = masked; canReveal_ = canReveal; reveal_ = false; mode_ = mode;
@@ -42,7 +43,8 @@ class TftKeyboard {
     Adafruit_GFX &g = *g_;
     g.fillScreen(ui::BG);
     g.setTextSize(1); g.setTextColor(ui::MUTED);
-    g.setCursor(6, 6); g.print(title_);
+    g.setCursor(back_ ? 92 : 6, 6); g.print(title_);
+    if (back_) drawBack(false);
     drawField();
     drawGrid();
     for (int k = 0; k < CTRL_COUNT; k++) drawCtrl(k, false);
@@ -76,12 +78,13 @@ class TftKeyboard {
       case KEY_CLEAR: text_[0] = 0; drawField(); break;
       case KEY_CANCEL: return Result::CANCEL;
       case KEY_OK: return Result::OK;
+      case KEY_LEAVE: return Result::BACK;
     }
     return Result::NONE;
   }
 
  private:
-  static constexpr int KEY_MODE = 40, KEY_SPACE = 41, KEY_BACK = 42, KEY_EYE = 43, KEY_CLEAR = 44, KEY_CANCEL = 45, KEY_OK = 46;
+  static constexpr int KEY_MODE = 40, KEY_SPACE = 41, KEY_BACK = 42, KEY_EYE = 43, KEY_CLEAR = 44, KEY_CANCEL = 45, KEY_OK = 46, KEY_LEAVE = 47;
   static constexpr int CTRL_COUNT = 7;
   static constexpr int16_t GRID_Y = 58, ROW_H = 37, COL_W = 32, KEY_W = 28, KEY_H = 34, CTRL_Y = 206, CTRL_H = 32;
 
@@ -89,7 +92,7 @@ class TftKeyboard {
   char title_[40] = "";
   char text_[257] = "";  // Also accommodates full email addresses
   uint16_t maxLen_ = 63;
-  bool masked_ = false, canReveal_ = true, reveal_ = false;
+  bool masked_ = false, canReveal_ = true, reveal_ = false, back_ = false;
   Mode mode_ = Mode::LOWER;
   int pressedKey_ = -1;
   uint32_t holdStart_ = 0, lastRepeat_ = 0;
@@ -114,6 +117,7 @@ class TftKeyboard {
       if (x >= r.x - 2 && x < r.x + COL_W - 2 && y >= r.y - 1 && y < r.y + ROW_H - 1) return k;
     }
     for (int i = 0; i < CTRL_COUNT; i++) if (ctrlRect(i).contains(x, y)) return 40 + i;
+    if (back_ && x < 88 && y < 56) return KEY_LEAVE;
     return -1;
   }
 
@@ -122,7 +126,13 @@ class TftKeyboard {
     if (k < 40) {
       char s[2] = {chars()[k / 10][k % 10], 0};
       ui::button(*g_, keyRect(k), s, 2, ui::CYAN, pressed);
-    } else drawCtrl(k - 40, pressed);
+    } else if (k == KEY_LEAVE) drawBack(pressed);
+    else drawCtrl(k - 40, pressed);
+  }
+  void drawBack(bool pressed) {
+    const ui::Rect r{2, 4, 84, 50};
+    ui::button(*g_, r, "", 2, ui::AMBER, pressed);
+    ui::backLabel(*g_, r, pressed ? ui::DARK : ui::TEXT);
   }
   void drawGrid() { for (int k = 0; k < 40; k++) paintKey(k, false); }
 
@@ -158,11 +168,11 @@ class TftKeyboard {
 
   void drawField() {
     Adafruit_GFX &g = *g_;
-    const ui::Rect f{4, 20, 312, 34};
+    const ui::Rect f{(int16_t)(back_ ? 90 : 4), 20, (int16_t)(back_ ? 226 : 312), 34};
     g.fillRoundRect(f.x, f.y, f.w, f.h, 6, ui::PANEL);
     g.drawRoundRect(f.x, f.y, f.w, f.h, 6, ui::CYAN);
     const size_t n = strlen(text_);
-    const size_t visible = 23;                                    // 12 px per character at size 2
+    const size_t visible = back_ ? 16 : 23;                                    // 12 px per character at size 2
     const size_t from = n > visible ? n - visible + 1 : 0;
     g.setTextSize(2);
     g.setCursor(f.x + 8, f.y + 9);

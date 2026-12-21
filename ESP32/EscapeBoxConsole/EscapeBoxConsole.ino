@@ -121,6 +121,19 @@ uint16_t pauses = 0;
 char lastEndedId[SESSION_ID_SIZE] = "";     // session ID of the last finished game (shown after RESET)
 GameResult lastEndedResult = GameResult::NONE;
 char lastUnknownCard[24] = "";
+/* Before a game the player chooses how to log in: chip or username + password. */
+enum class LoginView : uint8_t { CHOICE, CHIP };
+#ifdef ESCAPE_CLOUD
+const LoginView FIRST_LOGIN_VIEW = LoginView::CHIP;     // password login needs the gateway's player accounts
+#else
+const LoginView FIRST_LOGIN_VIEW = LoginView::CHOICE;
+#endif
+LoginView loginView = FIRST_LOGIN_VIEW;
+bool manualLogin = false;                   // identified with a password: chips are ignored until Change player / Reset
+uint32_t unknownSeenAt = 0;                 // last read of a chip that is not a player
+const char *loginNote = "";                 // one line under the two buttons
+const ui::Rect BTN_CHIP{20, 92, 200, 74}, BTN_MANUAL{20, 178, 200, 74},
+               BTN_BACK{60, 262, 120, 36}, BTN_CHANGE{40, 278, 160, 26};   // portrait
 bool screenDirty = true;                    // redraw the whole screen
 uint32_t shownKey = 0;                      // what the full screen shows; redraw only when it changes
 uint32_t shownLinks = 0;                    // what the bottom line shows
@@ -260,6 +273,14 @@ void drawLinks() {
   centered(text, 310, 1, C_SOFT);
 }
 
+void loginButton(const ui::Rect &r, const char *label, const char *hint = "") {
+  tft.fillRoundRect(r.x, r.y, r.w, r.h, 8, C_PANEL);
+  tft.drawRoundRect(r.x, r.y, r.w, r.h, 8, C_SOFT);
+  if (!*hint) { ui::textCenter(tft, r, label, r.h > 30 ? 2 : 1, ILI9341_WHITE); return; }
+  ui::textCenter(tft, {r.x, (int16_t)(r.y + 8), r.w, 34}, label, 3, ILI9341_WHITE);
+  ui::textCenter(tft, {r.x, (int16_t)(r.y + 46), r.w, 18}, hint, 1, C_SOFT);
+}
+
 void drawScreen() {
   screenDirty = false;
   shownKey = screenKey();
@@ -275,8 +296,18 @@ void drawScreen() {
       centered("Welcome", 145, 3, ILI9341_WHITE);
       centered(game.playerName, 179, strlen(game.playerName)>10 ? 2 : 4, C_SOFT);
       centered("Press Start", 236, 2, ILI9341_WHITE);
-      centered("on the website", 258, 2, ILI9341_WHITE);
+      centered("on the website", 256, 2, ILI9341_WHITE);
+      loginButton(BTN_CHANGE, "Change player");
+    } else if (loginView == LoginView::CHOICE) {
+      centered("How do you log in?", 58, 2, ILI9341_WHITE);
+      loginButton(BTN_CHIP, "Chip", "Hold it near the reader");
+      loginButton(BTN_MANUAL, "Password", "Username and password");
+      centered(loginNote, 272, 1, ILI9341_YELLOW);
     } else {
+      if (FIRST_LOGIN_VIEW == LoginView::CHOICE) {
+        loginButton(BTN_BACK, "");
+        ui::backLabel(tft, BTN_BACK, ILI9341_WHITE);
+      }
       centered(nfcOk ? "Scan your card" : "NFC ERROR", 112, 3, C_SOFT);
       if (lastUnknownCard[0]) {
         centered(players::cache.conflict ? "Sync conflict" : "Card not active", 160, 2, ILI9341_YELLOW);
@@ -371,7 +402,7 @@ void sendState() {
 
 /* What the full screen shows, except the parts displayLoop() updates alone. */
 uint32_t screenKey() {
-  uint32_t k = (uint32_t)game.state | ((uint32_t)nfcOk << 3);
+  uint32_t k = (uint32_t)game.state | ((uint32_t)nfcOk << 3) | ((uint32_t)loginView << 8);
   if (game.state == GameState::ENDED) k |= ((uint32_t)game.result << 4) | ((uint32_t)game.resultSaved << 6);
   for (const char *p = game.playerId; *p; p++) k = k * 31 + *p;
   for (const char *p = lastUnknownCard; *p; p++) k = k * 31 + *p;
@@ -382,6 +413,15 @@ void resetLiveFields() {
   game.robotX = 0; game.robotY = 0;
   game.moves = 0; game.wallHits = 0;
   game.tilt = Tilt::NONE;
+}
+
+/* Back to the first question: chip or username + password. */
+void showLoginChoice(const char *note = "") {
+  loginView = FIRST_LOGIN_VIEW;
+  loginNote = note;
+  manualLogin = false;
+  lastUnknownCard[0] = 0;
+  screenDirty = true;
 }
 
 /* ---------- commands from the website (protocol §2) ---------- */
@@ -421,7 +461,7 @@ void handleCommand(const WsCommand &c) {
       game.state = GameState::IDLE;
       game.timeLimit=TIME_LIMIT;
       game.playerId[0] = 0; game.playerName[0] = 0;
-      lastUnknownCard[0] = 0;
+      showLoginChoice();
       resetLiveFields();
       if (lastEndedId[0]) {                            // keep showing the last finished game (§3)
         strlcpy(game.sessionId, lastEndedId, sizeof(game.sessionId));
@@ -502,26 +542,73 @@ void clearIdentification() {
   game.timeLeft=game.timeLimit=TIME_LIMIT;
   sendState();
 }
+/* The player of the next game, from a chip or from a password login. */
+void identifyPlayer(const players::Profile &p, bool manual) {
+  identifiedVersion=players::generation;
+  playerLevel=p.level;
+  game.timeLimit=game.timeLeft=players::settings.seconds[playerLevel-1];
+  strlcpy(game.playerId,p.id,sizeof(game.playerId));
+  strlcpy(game.playerName,p.name,sizeof(game.playerName));
+  lastUnknownCard[0] = 0;
+  loginNote = "";
+  manualLogin = manual;
+  Serial.println(manual ? "[LOGIN] player identified by password" : "[RFID] player identified");
+  wsSendEvent("PLAYER_IDENTIFIED");
+  sendState();
+}
+/* The gateway accepted the username and password of this profile. */
+void loginPlayer(const char *id) {
+  if (game.state != GameState::IDLE || players::scan.token) return;
+  const int i = players::cache.dir.find(id);
+  if (i < 0 || !players::cache.dir.rows[i].active || !players::storageOk || players::cache.conflict) {
+    players::refresh();                                // e.g. a player created a moment ago
+    showLoginChoice("Player list updating. Try again soon.");
+    return;
+  }
+  identifyPlayer(players::cache.dir.rows[i], true);
+}
+/* Taps on the login buttons. The touch chip reports landscape positions
+ * (touch_xpt2046.h); this screen is portrait. */
+void loginTouch() {
+  static uint32_t lastPoll = 0, downAt = 0;
+  static uint8_t samples = 0;
+  static int16_t lx = 0, ly = 0;
+  if (millis() - lastPoll < 20) return;
+  lastPoll = millis();
+  int16_t x, y;
+  if (touch.calibrated() ? touch.read(x, y) : touch.readRaw(x, y)) {
+    if (!samples) downAt = millis();
+    if (samples < 255) samples++;
+    lx = x; ly = y;
+    return;
+  }
+  const bool tap = samples >= 2 && millis() - downAt < 1500;   // longer = administrators' 3 s press
+  samples = 0;
+  if (!tap) return;
+  if (!touch.calibrated()) { wifiUi.openCalibration(); return; }
+  const int16_t px = 239 - ly, py = lx;
+  if (game.playerId[0]) {
+    if (BTN_CHANGE.contains(px, py)) { clearIdentification(); showLoginChoice(); }
+  } else if (loginView == LoginView::CHIP) {
+    if (FIRST_LOGIN_VIEW == LoginView::CHOICE && BTN_BACK.contains(px, py)) showLoginChoice();
+  } else if (BTN_CHIP.contains(px, py)) loginView = LoginView::CHIP;
+  else if (BTN_MANUAL.contains(px, py)) wifiUi.openPlayerLogin();
+}
 void scanCard(const char *uid) {
   if (game.state != GameState::IDLE || players::scan.token) return;
+  if (wifiUi.playerLogin() || (manualLogin && game.playerId[0])) return;   // a chip never replaces a password login
   const auto *p=players::cache.dir.identify(uid);
   if (p && players::storageOk && !players::cache.conflict) {
       if (!strcmp(game.playerId,p->id)) return;
-      identifiedVersion=players::generation;
-      playerLevel=p->level;
-      game.timeLimit=game.timeLeft=players::settings.seconds[playerLevel-1];
-      strlcpy(game.playerId,p->id,sizeof(game.playerId));
-      strlcpy(game.playerName,p->name,sizeof(game.playerName));
-      lastUnknownCard[0] = 0;
-      Serial.println("[RFID] player identified");
-      wsSendEvent("PLAYER_IDENTIFIED");
-      sendState();
+      identifyPlayer(*p, false);
 #if DEBUG_MODE
       if (perfCardUidUs) PERF_RECORD_SINCE(PERF_NFC_UID_TO_IDENTIFIED, perfCardUidUs);   // real PN532 reads only
 #endif
       return;
   }
   clearIdentification();
+  loginView = LoginView::CHIP;                         // that screen shows the "Card not active" message
+  unknownSeenAt = millis();
   if (!strcmp(lastUnknownCard, uid)) return;           // report an unknown card once, not every poll
   strlcpy(lastUnknownCard, uid, sizeof(lastUnknownCard));
   Serial.println("[RFID] card unavailable");
@@ -811,21 +898,29 @@ void loop() {
   }
   if (game.tilt != Tilt::NONE && millis() - tiltSince >= TILT_HOLD_MS) game.tilt = Tilt::NONE;
 
+  // Unknown chip: 5 s after it leaves the reader, back to Chip / Password.
+  if (game.state == GameState::IDLE && lastUnknownCard[0] && millis() - unknownSeenAt >= 5000) showLoginChoice();
+
   // Wi-Fi settings (administrators): they own the screen while open.
   if (offlineScreen.active()) {
     if (offlineScreen.loop()) screenDirty = true;
   } else if (wifiUi.active()) {
-    if (wifiUi.loop(gameActive)) screenDirty = true;       // closed: redraw the game screen
+    if (wifiUi.loop(gameActive)) {                         // closed: redraw the game screen
+      screenDirty = true;
+      char id[23];
+      if (wifiUi.takePlayer(id)) loginPlayer(id);
+    }
   } else if (!gameActive) {
 #ifdef ESCAPE_CLOUD
     // Administration is on the website. BOOT shows the offline access details.
     if (bootButtonHeld() && offlineActive()) offlineScreen.open();
+    else if (game.state == GameState::IDLE) loginTouch();
 #else
     if (wifiUi.longPressed()) wifiUi.open(false);          // gateway requires sign-in
     else if (bootButtonHeld()) {                           // physical access
       if (offlineActive()) offlineScreen.open();           // offline: local access details
       else wifiUi.open(true);                              // online: setup mode
-    }
+    } else if (game.state == GameState::IDLE) loginTouch();
 #endif
   }
   if (!wifiUi.active() && !offlineScreen.active()) displayLoop();

@@ -231,9 +231,10 @@
     $('playerActions').hidden = !editable;
     $('cardState').textContent = p
       ? [p.id, p.active ? 'Active' : 'Inactive', p.assigned ? 'Card assigned' : 'No card'].join(' · ')
-      : admin ? 'Enter a name, select Scan card, tap the reader and confirm.' : 'No player profile available.';
+      : admin ? 'Enter a name, then scan a card, or create the player without one. Without a card, add a Player account in Users: the player logs in on the console with name and password.' : 'No player profile available.';
     action('scan').textContent = p?.assigned ? 'Replace card' : 'Scan card';
     action('scan').hidden = !!scan;
+    action('nocard').hidden = !admin || !!p || !!scan;
     action('cancel').hidden = !scan;
     action('save').disabled = scan ? !scan.captured : !p;
     action('toggle').textContent = p?.active ? 'Deactivate' : 'Activate';
@@ -280,7 +281,8 @@
     if (!op) return;
     const p = current(), id = p?.id || '', name = $('profileName').value.trim();
     if (op === 'toggle') op = p.active ? 'disable' : 'enable';
-    if (op === 'save' && !p) op = 'create';
+    const noCard = op === 'nocard';
+    if (noCard || (op === 'save' && !p)) op = 'create';
     if (['scan', 'create', 'save'].includes(op) && !validName(name)) return notice(nameHint, 'err');
     const prompts = {
       revoke: 'Revoke this card?', disable: 'Deactivate this player?', delete: 'Delete this profile? Game history will be kept.',
@@ -292,7 +294,7 @@
         await change(op, { id });
         scan = { captured: false };
         $('profile').disabled = action('save').disabled = true;
-        for (const k of ['scan', 'revoke', 'toggle', 'delete']) action(k).hidden = true;
+        for (const k of ['scan', 'nocard', 'revoke', 'toggle', 'delete']) action(k).hidden = true;
         action('cancel').hidden = false;
         monitorScan(scan);
         return 'Tap the NFC card on the console.';
@@ -302,7 +304,7 @@
         renderPlayer();
         return 'Scan cancelled.';
       }
-      await change(op, { id, name, level: Number($('difficulty').value), version: directory.version, useScan: !!scan });
+      await change(op, { id, name, level: Number($('difficulty').value), version: directory.version, useScan: !!scan, ...(noCard && { noCard }) });
       scan = null;
       await loadPlayers(id);
       return op === 'delete' ? 'Profile deleted. History retained.' : 'Player saved. The console will sync automatically.';

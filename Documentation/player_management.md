@@ -16,6 +16,22 @@ Reset to IDLE before managing players. Choose New player, enter a name, scan an 
 
 Select a player by name and ID. On the touchscreen use Prev and Next. Edit the name, change the timer preset or scan a replacement, then confirm. Revoke removes the mapping for the selected player, even if the card was lost. Deactivation preserves its reservation. Delete removes the profile and mapping, leaving sessions intact. Previously removed cards can be explicitly enrolled again. Registration and edits require no further firmware upload.
 
+## Login on the console: chip or username and password
+
+Before a game the console asks **Chip** or **Password**. Holding a known chip near the reader also works directly on that screen. *Password* opens the on-screen keyboard for the username, then the password. The gateway checks them (touch operation `playerLogin`), so this needs the gateway; offline, use the chip. After an error the console goes back to the Chip / Password screen: every message stays 5 seconds. *Back* (with an arrow) on the username, password and chip screens also returns there. An unknown chip does the same 5 seconds after it leaves the reader. After a password login chips are ignored until *Change player* or Reset.
+
+The **username** is the player's name in `/playerDirectory` (upper/lower case ignored) or the email of the player's account. The console looks the name up in its own copy of the directory right after it is typed: an unknown name never reaches the password page. If two players share a name, use the email.
+
+| Answer | Code | Screen |
+|---|---|---|
+| No such player (also for staff accounts) | `UNKNOWN_PLAYER` | Player not found |
+| Player exists, password wrong | `WRONG_PASSWORD` | Wrong password |
+| Player exists without an account | `NO_LOGIN` | No password yet |
+| Name shared by several players | `NAME_NOT_UNIQUE` | Name used twice |
+| Profile or account inactive | `PLAYER_INACTIVE` | Player not active |
+
+To add a player without a chip: *Players* → New player → name → **Create without card**. Then *Users* → new account with role Player linked to that profile, and *Send password link*. Until the player sets a password through that link, every password is wrong. The login only identifies the player: it opens no session and grants no rights. Attempts are limited (30 per minute per console, 8 per account in 5 minutes) and audited as `player.login.ok` / `player.login.fail`. The console names the reason on purpose, so someone standing at it can learn which player names exist.
+
 ## Data and consistency
 
 The console stores up to 16 profiles in a single versioned NVS blob (players/v1). The limit bounds RAM and flash write size. A single Firebase PUT replaces the complete directory atomically. An empty directory has a revision only.

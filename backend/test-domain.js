@@ -376,3 +376,25 @@ test('real RTDB SDK, transactions and merged rules in a temporary local namespac
   await db.ref('devices/box/active').set(false);
   await assert.rejects(device.ref('gameSettings').get(),/permission.denied/i);
 });
+
+test('players without a card; a typed username finds the right player',async()=>{
+  const {api,root,add,db} = await setup();
+  await assert.rejects(root('create',{version:0,name:'Dana',level:1}),{status:400});
+  await assert.rejects(root('create',{version:0,name:'Dana',level:1,noCard:true,confirm:false}),{status:400});
+  await root('create',{version:0,name:'Dana',level:1,noCard:true});
+  await root('create',{version:1,name:'Noam',level:2,noCard:true});
+  await root('create',{version:2,name:'Noam',level:1},{card:'ABCDEF01'});
+  assert.deepEqual((await db.ref('playerDirectory/cards').get()).val(),
+    {ABCDEF01:(await root('players')).players.find(p => p.assigned).id});
+  const dana = (await root('players')).players.find(p => p.name === 'Dana');
+  assert.equal(dana.assigned,false);
+  assert.equal((await api.findPlayers('dana'))[0].account,null);
+  const pat = await add('player','Pat',{playerId:dana.id});
+  for (const name of ['Dana',' dana ','PAT','pat@example.org']) {
+    const found = await api.findPlayers(name);
+    assert.deepEqual(found.map(p => [p.id,p.account.uid]),[[dana.id,pat.uid]],name);
+  }
+  assert.equal((await api.findPlayers('Noam')).length,2);
+  for (const name of ['Nobody','Admin','owner@example.org','__proto__','constructor'])
+    assert.deepEqual(await api.findPlayers(name),[],name);
+});

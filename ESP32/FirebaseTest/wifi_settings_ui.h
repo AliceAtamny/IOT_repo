@@ -10,6 +10,7 @@
 #include "touch_xpt2046.h"
 #include "tft_keyboard.h"
 #include "secure_link.h"
+#include "player_store.h"
 #include "wifi_manager.h"
 #include <ArduinoJson.h>
 #include <time.h>
@@ -67,6 +68,30 @@ class WifiSettingsUi {
     go(touch_->calibrated() ? afterCal_ : Screen::CALIBRATE);
   }
 
+  /** Player login with username and password (player_login.inc.h). */
+  void openPlayerLogin() {
+    active_ = playerMode_ = true;
+    lastTouchMs_ = millis();
+    playerUser_[0] = playerFound_[0] = 0;
+    tft_->setRotation(landscape_);
+    go(Screen::PLAYER_NAME);
+  }
+  bool playerLogin() const { return active_ && playerMode_; }
+  /** After loop() returned true: the profile ID of the player who logged in. */
+  bool takePlayer(char (&id)[23]) {
+    if (!playerFound_[0]) return false;
+    memcpy(id, playerFound_, sizeof(id));
+    playerFound_[0] = 0;
+    return true;
+  }
+  /** Touch calibration only, then back to the game screen. */
+  void openCalibration() {
+    active_ = closeAfterCal_ = true;
+    lastTouchMs_ = millis();
+    tft_->setRotation(landscape_);
+    go(Screen::CALIBRATE);
+  }
+
   /** While closed: true once the screen has been held for 3 s. Cheap (one read per 50 ms). */
   bool longPressed() {
     const uint32_t now = millis();
@@ -86,6 +111,7 @@ class WifiSettingsUi {
     if (gameRunning || now - lastTouchMs_ > WIFI_UI_IDLE_CLOSE_MS) { close(); return true; }
     pollService(now);
     if (now - lastPoll_ >= 20) { lastPoll_ = now; pollTouch(); }
+    if (playerMode_ && screen_ == Screen::MESSAGE && millis() - messageAt_ >= 5000) closeRequested_ = true;
     if (closeRequested_) { close(); return true; }
     if (now - lastTick_ >= 500) { lastTick_ = now; tick(); }
     return false;
@@ -95,7 +121,8 @@ class WifiSettingsUi {
   enum class Screen : uint8_t {
     CALIBRATE, SIGN_IN, SECRET, WAIT, HOME, MESSAGE, CONFIRM,
     USERS, USER_LINKS, PROFILES, SESSION_LOG, EVENTS, TIMES, EDIT,
-    MENU, LIST, KEY_SSID, KEY_PASS, CONNECTING, RESULT, FORGET, HOTSPOT, QR
+    MENU, LIST, KEY_SSID, KEY_PASS, CONNECTING, RESULT, FORGET, HOTSPOT, QR,
+    PLAYER_NAME, PLAYER_PASS
   };
   enum Btn : uint8_t {
     B_NONE, B_SCAN, B_HIDDEN, B_HOTSPOT, B_QR, B_FORGET, B_EXIT, B_BACK,
@@ -132,12 +159,15 @@ class WifiSettingsUi {
   #include "admin_touch.inc.h"
   #include "player_touch.inc.h"
   #include "account_touch.inc.h"
+  #include "player_login.inc.h"
 
   void close() {
     clearSession();
     down_ = false; downCnt_ = upCnt_ = 0; waitRelease_ = false;
     g().fillScreen(ui::BG);
     active_ = false; closeRequested_ = false; kb_.wipe();
+    playerMode_ = closeAfterCal_ = false;
+    playerUser_[0] = 0;
     tft_->setRotation(portrait_);
     Serial.println("[SETUP] settings closed");
   }
@@ -174,7 +204,8 @@ class WifiSettingsUi {
     paintBtn(b, false);
     if (btns_[b].enabled && btns_[b].r.contains(x, y)) onButton(btns_[b].id);
   }
-  bool isKeyboard() const { return screen_ == Screen::SIGN_IN || screen_ == Screen::SECRET || screen_ == Screen::EDIT || screen_ == Screen::KEY_SSID || screen_ == Screen::KEY_PASS; }
+  bool isKeyboard() const { return screen_ == Screen::SIGN_IN || screen_ == Screen::SECRET || screen_ == Screen::EDIT || screen_ == Screen::KEY_SSID || screen_ == Screen::KEY_PASS ||
+                                    screen_ == Screen::PLAYER_NAME || screen_ == Screen::PLAYER_PASS; }
 
   int findBtn(int16_t x, int16_t y) { for (int i = 0; i < nBtns_; i++) if (btns_[i].r.contains(x, y)) return i; return -1; }
   void addBtn(ui::Rect r, const char *label, uint8_t id, uint16_t accent = ui::CYAN, uint8_t size = 2, bool enabled = true) {
@@ -208,6 +239,11 @@ class WifiSettingsUi {
         else message("Offline", "Connect the console to sign in.", true);
         break;
       case Screen::SECRET: kb_.open(g(), "Sign in  /  Password", 256, true, "", TftKeyboard::Mode::LOWER, false); break;
+      case Screen::PLAYER_NAME:
+        if (panel::online()) kb_.open(g(), "Player login  /  Username", 64, false, playerUser_, TftKeyboard::Mode::LOWER, true, true);
+        else playerMessage("Console offline", "The password cannot be checked right now.", "Use your chip, or try again in a moment.");
+        break;
+      case Screen::PLAYER_PASS: kb_.open(g(), "Player login  /  Password", 256, true, "", TftKeyboard::Mode::LOWER, true, true); break;
       case Screen::HOME: drawHome(); break;
       case Screen::USERS: drawAccount(); break;
       case Screen::USER_LINKS: drawAssignments(); break;
@@ -237,6 +273,7 @@ class WifiSettingsUi {
 
   void keyboardResult(TftKeyboard::Result r) {
     if (r == TftKeyboard::Result::NONE) return;
+    if (screen_ == Screen::PLAYER_NAME || screen_ == Screen::PLAYER_PASS) { playerField(r); return; }
     if (screen_ == Screen::SIGN_IN || screen_ == Screen::SECRET || screen_ == Screen::EDIT) {
       fieldResult(r);
       return;
@@ -502,7 +539,8 @@ class WifiSettingsUi {
       calStep_ = 0; drawCalibration(); text(40, 150, "Not accurate, again please", 1, ui::CORAL); return;
     }
     Serial.println("[SETUP] touch calibration saved");
-    go(afterCal_);
+    if (closeAfterCal_) closeRequested_ = true;
+    else go(afterCal_);
   }
 };
 

@@ -750,7 +750,7 @@ function createDashboard(maze) {
   }
 
   const EVENT_TEXT = {
-    PLAYER_IDENTIFIED: () => 'Player card recognised',
+    PLAYER_IDENTIFIED: () => 'Player identified',
     CARD_UNKNOWN: () => 'Unrecognized or inactive card.',
     WALL_HIT: () => 'The robot bumped into a wall',
     PLAYER_READY: () => `${nameOf()} pressed the button – game running again`,
@@ -777,9 +777,9 @@ function createDashboard(maze) {
 
   const ACK_TEXT = {
     FORBIDDEN: 'You do not have access to this session.',
-    SYNC_REQUIRED: 'Waiting for the console to sync. Scan the player card again after it syncs.',
+    SYNC_REQUIRED: 'Waiting for the console to sync. Log the player in again after it syncs.',
     CONFIRM_REQUIRED: 'Confirm the reset to continue.',
-    NO_PLAYER: 'Scan a player card before starting.',
+    NO_PLAYER: 'Log a player in on the console before starting.',
     INVALID_STATE: 'That action is not available right now.',
     UNKNOWN_COMMAND: 'The console did not recognise the command.',
     BAD_JSON: 'The console could not read the message.',
@@ -831,11 +831,11 @@ function createDashboard(maze) {
     ui.playerBox.toggleAttribute('data-empty', !has);
     setText(ui.playerAvatar, has ? st.playerName.charAt(0).toUpperCase() : '?');
     setText(ui.playerName, has ? st.playerName : 'No player yet');
-    setText(ui.playerCard, has ? `ID ${st.playerId}` : 'Waiting for an RFID card');
+    setText(ui.playerCard, has ? `ID ${st.playerId}` : 'Waiting for a login');
     ui.playerStatus.dataset.tone = has ? 'ok' : 'wait';
-    setText(ui.playerStatusText, has ? 'Identified with RFID card'
-      : (!st || st.state === 'IDLE') ? 'Ask the player to hold their card near the console'
-        : 'Cards are read only while the game is idle');
+    setText(ui.playerStatusText, has ? 'Logged in on the console'
+      : (!st || st.state === 'IDLE') ? 'Ask the player to log in on the console: chip or password'
+        : 'Login is possible only while the game is idle');
   }
 
   function statusInfo() {
@@ -847,7 +847,7 @@ function createDashboard(maze) {
       case 'IDLE':
         return st.playerId
           ? { pill: 'IDLE', label: 'Idle', tone: 'idle', title: 'Ready for launch', text: `${n} is signed in. Press Start to begin the mission.` }
-          : { pill: 'IDLE', label: 'Idle', tone: 'idle', title: 'Waiting for a player', text: 'Ask the player to hold their RFID card near the console.' };
+          : { pill: 'IDLE', label: 'Idle', tone: 'idle', title: 'Waiting for a player', text: 'Ask the player to log in on the console with a chip or a password.' };
       case 'RUNNING':
         return handOff
           ? { pill: 'RUNNING', label: 'Running', tone: 'warn', title: 'Hand module disconnected', text: 'The robot cannot move until the hand module is linked again. You can pause the game.' }
@@ -960,7 +960,7 @@ function createDashboard(maze) {
     let hint = 'Controls switch on when the console is connected.';
     if (ready) {
       hint = {
-        IDLE: st.playerId ? `Press Start when ${nameOf()} is ready.` : 'Start unlocks once a player card is scanned.',
+        IDLE: st.playerId ? `Press Start when ${nameOf()} is ready.` : 'Start unlocks once a player is logged in.',
         RUNNING: 'Pause freezes the timer and the maze.',
         PAUSED: 'Resume asks the player to confirm with the hand-module button.',
         WAIT_READY: 'Waiting for the hand-module button. Reset is still available.',

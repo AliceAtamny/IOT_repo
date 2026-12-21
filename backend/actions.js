@@ -60,7 +60,7 @@ function createActions({domain,security,box}) {
     if (op==='cancelScan') { release(key); return {ok:true}; }
     let card;
     const job=scan;
-    if (op==='scanStatus' || (profileOps.has(op) && (b.useScan===true || op==='create'))) {
+    if (op==='scanStatus' || (profileOps.has(op) && (b.useScan===true || (op==='create' && b.noCard!==true)))) {
       check(job && job.key===key && job.until>Date.now() && may(a,'players',job.id),409,'Scan expired. Scan again');
       const reply=await box.call('scanStatus',{token:job.token},{...grant,scope:job.id});
       check(job===scan && job.until>Date.now(),409,'Scan expired');

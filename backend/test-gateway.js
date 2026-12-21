@@ -186,3 +186,69 @@ test('device: install ID registered on connect; offline events stored with their
   assert.equal(ws2.closed,4403);
   assert(w2.log.some(r => r.op === 'device.install_conflict'));
 });
+
+test('player login on the console: unknown player, wrong password and service faults differ', async t => {
+  const w = world();
+  t.mock.method(Date,'now',() => w.now());
+  const PID = ACCOUNTS.pat.playerId;
+  const pat = {id:PID,name:'Pat',active:true,account:{uid:'pat',email:'pat@example.org',name:'Pat',active:true}};
+  let rows = {pat:[pat],
+    twins:[pat,{...pat,id:'P-BBBBBBBBBBBBBBBBBBBB'}],
+    nologin:[{...pat,account:null}], off:[{...pat,active:false}]};
+  w.domain.findPlayers = async name => rows[name.toLowerCase()] || [];
+  let answer = null;
+  const post = async (url,{body}) => {
+    if (answer) return answer;
+    const {email,password} = JSON.parse(body);
+    if (PASSWORDS[email] !== password)
+      return {ok:false,json:async () => ({error:{message:'INVALID_LOGIN_CREDENTIALS'}})};
+    w.tokens.set('player',{uid:uidOf(email),exp:w.now()/1000+3600,auth_time:w.now()/1000});
+    return {ok:true,json:async () => ({idToken:'player'})};
+  };
+  const auth = {verifyIdToken:async token => w.tokens.get(token)};
+  const security = createSecurity({auth,db:null,domain:w.domain,apiKey:'k',post});
+  security.device = async () => 'box';
+  const bridge = createBridge({security,domain:w.domain,db:null});
+  const ws = fakeSocket();
+  bridge.attachDevice(ws);
+  await ws.emit({type:'auth',token:'x',install:'0A1B2C3D'});
+  let id = 0;
+  const login = async (username,password) => {
+    await ws.emit({type:'touch',id:++id,body:{op:'playerLogin',username,password}});
+    const m = ws.out.at(-1);
+    assert.equal(m.id,id);
+    assert(!m.body.expired);
+    return m.body;
+  };
+  assert.deepEqual(await login('Pat','right-pat'),{player:{id:PID}});
+  assert.equal((await login('Pat','nope')).code,'WRONG_PASSWORD');
+  assert.equal((await login('Ghost','right-pat')).code,'UNKNOWN_PLAYER');
+  assert.equal((await login('twins','right-pat')).code,'NAME_NOT_UNIQUE');
+  assert.equal((await login('nologin','x')).code,'NO_LOGIN');
+  assert.equal((await login('off','right-pat')).code,'PLAYER_INACTIVE');
+  assert.match((await login('','x')).error,/Enter username/);
+  answer = {ok:false,json:async () => { throw new Error('html'); }};
+  const fault = await login('Pat','right-pat');
+  assert.equal(fault.code,undefined);
+  assert.match(fault.error,/unavailable/);
+  answer = null;
+  // The login opens no session: the console still cannot use account functions.
+  await ws.emit({type:'touch',id:++id,body:{op:'players'}});
+  assert.equal(ws.out.at(-1).body.expired,true);
+  const text = JSON.stringify(w.log);
+  assert(!/right-pat|example\.org|Ghost/.test(text));
+  assert(w.log.some(r => r.op === 'player.login.ok' && r.target === PID && r.source === 'touch'));
+  assert(w.log.some(r => r.op === 'player.login.fail' && r.reason === 'WRONG_PASSWORD'));
+  for (let i = 0; i < 5; i++) await login('Pat','nope');
+  assert.match((await login('Pat','right-pat')).error,/Too many/);        // guessing is limited per account
+});
+
+test('create without a card skips the scan; a plain create still needs one', async t => {
+  const w = world();
+  t.mock.method(Date,'now',() => w.now());
+  const box = {call:async () => ({ok:true}), invalidate(){}, current:() => null};
+  const {action} = createActions({domain:w.domain,security:w.security,box});
+  const {key} = await w.security.login({email:'admin@example.org',password:'right-admin'},'ip');
+  await assert.rejects(action(key,{op:'create',name:'Dana',level:1}),{status:409});
+  assert.equal((await action(key,{op:'create',name:'Dana',level:1,noCard:true,confirm:true})).ok,true);
+});

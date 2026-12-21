@@ -27,6 +27,11 @@ internet: no laptop and no gateway. This is the default build (`ESCAPE_CLOUD`).
 - Every action is in the audit log with the account that did it. With one shared
   facilitator account, the log shows "Facilitator", not which person.
 
+**Player sign-in on the console:** with the website on Firebase Hosting the
+console screen asks for the player's chip. The chip-or-password choice (Jawad's
+console login) needs the gateway's player accounts, so it appears only in the
+gateway build.
+
 ## How the console and the website talk
 
 ```
