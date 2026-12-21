@@ -546,10 +546,10 @@ inline void wifiManagerLoop() {
         if (ch >= 1 && ch <= 13 && ch != x.parkChannel) { x.parkChannel = ch; x.prefs.putUChar("ch", ch); }
         Serial.printf("[WIFI] connected to \"%s\", IP %s, channel %u, %d dBm\n", x.saved.ssid,
                       WiFi.localIP().toString().c_str(), ch, WiFi.RSSI());
-      } else if (x.discFlag && x.discReason != WIFI_REASON_ASSOC_LEAVE && now - x.attemptStart > 300) {
+      } else if (x.discFlag && x.discReason != WIFI_REASON_ASSOC_LEAVE && (int32_t)(now - x.attemptStart) > 300) {
         x.discFlag = false;
         attemptFailed(reasonToError(x.discReason));
-      } else if (now - x.attemptStart > WIFI_CONNECT_TIMEOUT_MS) {
+      } else if ((int32_t)(now - x.attemptStart) > (int32_t)WIFI_CONNECT_TIMEOUT_MS) {
         attemptFailed(WifiError::TIMEOUT);
       }
       break;
@@ -561,7 +561,7 @@ inline void wifiManagerLoop() {
       // With devices on our access point, try the router at most once a minute:
       // an attempt briefly moves the radio, but the gateway must come back.
       if ((int32_t)(now - x.nextRetry) >= 0 && !x.quiet && !x.scanning &&
-          !(x.apActive && WiFi.softAPgetStationNum() > 0 && now - x.attemptStart < WIFI_AP_BUSY_RETRY_MS))
+          !(x.apActive && WiFi.softAPgetStationNum() > 0 && (int32_t)(now - x.attemptStart) < (int32_t)WIFI_AP_BUSY_RETRY_MS))
         startAttempt(x.saved);
       break;
     case WifiState::NO_NETWORK:
@@ -578,7 +578,7 @@ inline void wifiManagerLoop() {
   // setup AP lifetime
   if (x.apActive) {
     if (WiFi.softAPgetStationNum() > 0) x.apLastClientMs = now;
-    if (!x.apFallback && ((x.apStopAt && (int32_t)(now - x.apStopAt) >= 0) || now - x.apLastClientMs > WIFI_AP_IDLE_TIMEOUT_MS)) stopAp();
+    if (!x.apFallback && ((x.apStopAt && (int32_t)(now - x.apStopAt) >= 0) || (int32_t)(now - x.apLastClientMs) > (int32_t)WIFI_AP_IDLE_TIMEOUT_MS)) stopAp();
   }
 
   updateSnapshot();

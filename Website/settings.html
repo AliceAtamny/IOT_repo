@@ -184,12 +184,25 @@
     </section>
 
     <section class="panel" id="audit" aria-labelledby="auditTitle" hidden>
-      <h2 id="auditTitle">Recent administrative actions</h2>
+      <h2 id="auditTitle">Audit log</h2>
+      <p class="note">Sign-ins, administrative changes, game commands and offline-mode events, newest first. Kept for 180 days.</p>
       <ol id="entries" class="records"></ol>
+      <button class="btn btn-ghost" type="button" id="olderAudit" hidden>Older entries</button>
     </section>
     <button class="btn btn-ghost" id="refresh">Refresh</button>
   </div>
 </main>
+<dialog id="reauthDialog" aria-labelledby="reauthTitle">
+  <form method="dialog" id="reauthForm">
+    <h2 id="reauthTitle">Confirm with your password</h2>
+    <p class="note">This change needs your password again.</p>
+    <label class="field">Password<input id="reauthPassword" type="password" autocomplete="current-password" required></label>
+    <div class="row">
+      <button class="btn btn-start" value="ok">Confirm</button>
+      <button class="btn btn-ghost" value="cancel" formnovalidate>Cancel</button>
+    </div>
+  </form>
+</dialog>
 <script src="settings.js"></script>
 </body>
 </html>

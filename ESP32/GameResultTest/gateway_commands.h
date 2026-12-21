@@ -44,6 +44,7 @@ namespace gateway {
 inline void handle(JsonDocument &d,const ConsoleState &s) {
   const char *kind=d["type"] | "";
   if (!strcmp(kind,"touchResult")) { panel::deliver(d); return; }
+  if (!strcmp(kind,"auditSaved")) { offlineAuditSaved(d["n"] | 0U); return; }
   if (!strcmp(kind,"lock")) { panel::invalidate(); return; }
   if (!grants::sequence(d["seq"] | 0U,lastSeq)) return;
   if (!strcmp(kind,"refresh")) { players::refresh(); return; }
@@ -65,7 +66,9 @@ inline void handle(JsonDocument &d,const ConsoleState &s) {
     WsCommand c{};
     if (!ws_link_detail::parseCmd(d["cmd"] | "",c.cmd)) return;
     c.id=d["id"] | -1; c.clientId=d["route"] | 0U; c.rxUs=PERF_NOW();
-    if (!c.clientId || c.id<0 || !grants::controls(actor,role,d["scope"],s.playerId) ||
+    const bool idleOrEnded=s.state==GameState::IDLE || s.state==GameState::ENDED;
+    const bool resetIdle=c.cmd==WsCmd::RESET && d["anyScope"]==true && grants::resetsIdle(actor,role,idleOrEnded);
+    if (!c.clientId || c.id<0 || !(resetIdle || grants::controls(actor,role,d["scope"],s.playerId)) ||
         strcmp(d["session"] | "",s.sessionId) ||
         (c.cmd==WsCmd::RESET && d["confirm"]!=true) ||
         (c.cmd==WsCmd::START && (!players::storageOk || players::cache.conflict ||
@@ -92,6 +95,7 @@ inline void gatewayLoop(const ConsoleState &s) {
     if (open()) {players::refresh(); wsSendState(s);}
   }
   players::expire(open() && s.state==GameState::IDLE);
+  if (open()) offlineAuditUpload();                  // events from offline mode -> /audit
   if (panel::busy() && millis()-panel::since>20000) {panel::invalidate(); resetLink.store(true);}
   Frame *f=nullptr;
   if (incoming && xQueueReceive(incoming,&f,0)==pdTRUE) {

@@ -72,6 +72,7 @@
     <div class="session"><span class="meta-label">Session</span><span class="mono" id="sessionId">—</span></div>
     <span class="sim-badge" id="simBadge">Simulation mode</span>
     <a class="settings-link" href="settings.html">Account &amp; settings</a>
+    <button class="settings-link" id="offlineWifiBtn" type="button" hidden>Console Wi-Fi</button>
   </div>
 </header>
 
@@ -295,6 +296,20 @@
     <div class="modal-actions">
       <button class="btn btn-ghost" value="cancel" autofocus>Keep playing</button>
       <button class="btn btn-danger" value="reset">Yes, reset</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ===== Offline mode only: move the console to another Wi-Fi network ===== -->
+<dialog class="modal-dialog" id="offlineWifiDialog" aria-labelledby="offlineWifiTitle">
+  <form method="dialog" class="modal" id="offlineWifiForm">
+    <h2 id="offlineWifiTitle">Console Wi-Fi</h2>
+    <p>The console tries the new network and keeps the old one if it fails. Only between games.</p>
+    <label>Network name <input id="offlineSsid" maxlength="32" autocomplete="off" required></label>
+    <label>Password <input id="offlinePass" type="password" minlength="8" maxlength="63" autocomplete="off"></label>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" value="cancel" formnovalidate>Cancel</button>
+      <button class="btn btn-danger" value="connect">Switch network</button>
     </div>
   </form>
 </dialog>

@@ -9,6 +9,8 @@ In normal operation nothing changes: the console has no listener, and browsers r
 | Dashboard | `https://<gateway>/` (accounts) | `http://192.168.4.1/` on Wi-Fi **EscapeBox-Offline** |
 | Who can control | signed-in admins / facilitators | anyone with the **access code** from the console screen |
 | Players, cards | managed through the gateway | identification works from the console's local copy; management needs the gateway (unchanged) |
+| Console Wi-Fi | admins, through the gateway | *Console Wi-Fi* on the offline page, between games only |
+| Audit | every action in `/audit` | kept in the console's flash (32 events), uploaded when the gateway is back |
 | Results | uploaded right after each game | kept in NVS (up to 5, survive power loss), uploaded when Firebase is reachable |
 | ESP-NOW hand unit | works | works (the access point stays on the radio's channel) |
 
@@ -23,7 +25,9 @@ In normal operation nothing changes: the console has no listener, and browsers r
 
 - The local dashboard and WebSocket exist **only in offline mode** and answer **only devices on EscapeBox-Offline**. Requests from the router side are refused.
 - Physical presence is required: the Wi-Fi password (WPA2) and the access code are shown only on the console screen after BOOT is held, and both are **new each time** offline mode starts.
-- The browser must send the code before it receives anything; it is checked in constant time. 5 wrong codes lock local access for 60 s, doubling up to 15 min. At most 3 devices on the access point and 2 signed-in dashboards. Accounts, player management and settings are not available offline.
+- The browser must send the code before it receives anything; it is checked in constant time. 5 wrong codes lock local access for 60 s, doubling up to 15 min. At most 3 devices on the access point and 2 signed-in dashboards. Accounts, player management and settings are not available offline; only the console's Wi-Fi network can be changed (between games).
+- The code is a single shared credential with no roles: whoever reads it from the screen can Start, Pause, Resume and Reset any player's game. Reset needs `confirm:true`, as online.
+- Every accepted or wrong code, lock-out, command and Wi-Fi change is stored in flash and sent to the gateway's audit log (source `offline`) once it is reachable.
 - Plain HTTP on a WPA2 network that exists only while offline is the accepted trade-off. The code is never stored by the console after offline mode ends.
 
 ## Files
@@ -55,3 +59,6 @@ Before testing: install Nour's Seeed PN532 library, plug the console in, provisi
 | 8 | Internet back (gateway configured) | gateway reconnects, results uploaded (RESULT_SAVED), offline mode ends 10 s later | |
 | 9 | Internet back during a local game | offline mode stays until the game ends | |
 | 10 | Router side tries http://<console-ip>/ while offline | refused (403 / connection closed) | |
+| 11 | Send `{"type":"command","cmd":"RESET","id":9}` without `confirm` | ack `CONFIRM_REQUIRED`, state unchanged | |
+| 12 | *Console Wi-Fi* during a game, then between games | refused (`GAME_RUNNING`), then the console tries the network | |
+| 13 | Back online | audit log shows the offline code attempts, commands and Wi-Fi change with source `offline` | |

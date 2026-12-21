@@ -173,3 +173,57 @@ test('local simulation uses neither a network session nor a device connection',a
   assert.equal(w.document.getElementById('simPanel').hidden,false);
   assert.equal(calls,0);
 });
+test('sensitive changes ask for the password again, then retry once',async t=>{
+  const {$,w,requests,click,tab}=await settings(t,admin);
+  const base=w.fetch;
+  let refused=0;
+  w.fetch=async(path,opts)=>{
+    const b=JSON.parse(opts.body);
+    if (path==='/api/action' && b.op==='wifiConnect' && !refused++) {
+      requests.push({...b,path});
+      return {ok:false,status:403,json:async()=>({error:'Re-enter your password to confirm this change',reauth:true})};
+    }
+    return base(path,opts);
+  };
+  const dialog=$('reauthDialog');
+  dialog.showModal=function(){
+    this.open=true;
+    setImmediate(()=>{                                     // the admin types the password and confirms
+      $('reauthPassword').value='secret';
+      this.returnValue='ok'; this.open=false;
+      this.dispatchEvent(new w.Event('close'));
+    });
+  };
+  await tab('wifi');
+  await click('#hiddenBtn');
+  $('ssid').value='new';
+  $('wifiPassword').value='temporary';
+  await click('#connectForm button.btn-start');
+  for (let i=0;i<5;i++) await wait();
+  const ops=requests.map(r=>r.path==='/api/reauth'?'reauth':r.op).filter(op=>['wifiConnect','reauth'].includes(op));
+  assert.deepEqual(ops,['wifiConnect','reauth','wifiConnect']);
+  assert.equal(requests.find(r=>r.path==='/api/reauth').password,'secret');
+  assert.equal($('reauthPassword').value,'');
+});
+test('audit log pages through older entries',async t=>{
+  const {$,w,requests,click,tab}=await settings(t,admin);
+  const base=w.fetch;
+  w.fetch=async(path,opts)=>{
+    const b=JSON.parse(opts.body);
+    if (b.op==='audit') {
+      requests.push({...b,path});
+      const page=b.before?{entries:[{key:'k0',at:1,uid:'alice',op:'login.ok',target:'admin',status:'applied',source:'touch'}]}
+        :{entries:[{key:'k1',at:2,uid:'alice',op:'PAUSE',target:'S-000001',status:'denied',reason:'INVALID_STATE',source:'web'}],before:'k1'};
+      return {ok:true,status:200,json:async()=>page};
+    }
+    return base(path,opts);
+  };
+  await tab('audit');
+  assert.match($('entries').textContent,/INVALID_STATE/);
+  assert.equal($('olderAudit').hidden,false);
+  await click('#olderAudit');
+  for (let i=0;i<3;i++) await wait();
+  assert.equal(requests.filter(r=>r.op==='audit').at(-1).before,'k1');
+  assert.match($('entries').textContent,/login\.ok/);
+  assert.equal($('olderAudit').hidden,true);
+});

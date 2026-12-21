@@ -131,14 +131,48 @@ function createDomain({auth,db}) {
   }
 
   // Never put a request body, card number, credentials or email in the log.
-  async function append(uid, op, target, status) {
+  // extra: source (web | touch | offline | device), reason (an error code),
+  // eventAt (when an offline event happened, if the console knew the time).
+  const SOURCES = ['web','touch','offline','device'];
+  async function append(uid, op, target, status, extra = {}) {
     check(validUid(uid) && typeof op === 'string' && /^[A-Za-z0-9_.:-]{1,48}$/.test(op), 'Invalid audit event');
     const ref = db.ref('audit').push();
     const label = typeof target === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(target) ? target : '';
-    await ref.set({at:Date.now(),uid,op,target:label,status});
+    const row = {at:Date.now(),uid,op,target:label,status};
+    if (SOURCES.includes(extra.source)) row.source = extra.source;
+    if (typeof extra.reason === 'string' && /^[A-Za-z0-9_ .:-]{1,64}$/.test(extra.reason)) row.reason = extra.reason;
+    if (Number.isSafeInteger(extra.eventAt) && extra.eventAt > 0) row.eventAt = extra.eventAt;
+    await ref.set(row);
     return ref;
   }
-  async function audit(uid, op, target) { await append(uid, op, target, 'authorized'); }
+  async function audit(uid, op, target, extra = {}) {
+    return append(uid, op, target, typeof extra.status === 'string' ? extra.status : 'authorized', extra);
+  }
+  // Retention: entries older than AUDIT_DAYS are removed (run daily by the gateway).
+  const AUDIT_DAYS = 180;
+  async function pruneAudit(now = Date.now()) {
+    const old = (await db.ref('audit').orderByChild('at').endAt(now - AUDIT_DAYS*86400000).limitToFirst(500).get()).val() || {};
+    const gone = Object.fromEntries(Object.keys(old).map(k => [k,null]));
+    if (Object.keys(gone).length) await db.ref('audit').update(gone);
+    return Object.keys(gone).length;
+  }
+  // A console reports its session-ID install prefix when it connects. Each
+  // install belongs to one device account; the rules accept session IDs only
+  // under the device's current or previous prefix (Firebase rules, G11).
+  async function registerDevice(uid, install) {
+    permit(validUid(uid) && typeof install === 'string' && /^[0-9A-F]{8}$/.test(install));
+    permit(await read('devices/'+uid+'/active') === true);
+    await change(db.ref('installOwners/'+install), owner => {
+      if (typeof owner === 'string' && owner !== uid) fail(409,'Install ID belongs to another console');
+      return uid;
+    });
+    const prefix = 'S-'+install+'-';
+    await change(db.ref('devices/'+uid), row => {
+      if (row.active !== true) fail(403,'Device not active');
+      if (row.prefix !== prefix) { if (row.prefix) row.previousPrefix = row.prefix; row.prefix = prefix; }
+      return row;
+    });
+  }
 
   async function profileList(user) {
     permit(user.role === 'player' || allowed(user,'players') || allowed(user,'sessions'));
@@ -355,7 +389,9 @@ function createDomain({auth,db}) {
     const {op} = b;
     const isProfile = PLAYER_OPS.includes(op);
     const creating = op === 'create' || op === 'userCreate';
-    if (!creating) check(b.confirm === true, 'Confirmation required');
+    // Every change is confirmed, account creation included (it can grant admin).
+    // Only a new player profile is confirmed by its card scan instead.
+    if (op !== 'create') check(b.confirm === true, 'Confirmation required');
     let target;
     if (isProfile) {
       target = creating ? 'P-'+randomBytes(10).toString('hex').toUpperCase() : b.id;
@@ -373,7 +409,7 @@ function createDomain({auth,db}) {
       }
     }
 
-    const log = await append(uid,op,target,'requested');
+    const log = await append(uid,op,target,'requested',{source:ctx.source});
     try {
       if (isProfile) {
         const users = accounts(await accountData());
@@ -417,13 +453,21 @@ function createDomain({auth,db}) {
     }
     if (body.op === 'settings') return (await read('gameSettings')) || {...GAME};
     if (body.op === 'audit') {
-      const snap = await db.ref('audit').orderByKey().limitToLast(10).get();
-      return {entries:Object.values(snap.val() || {}).sort((a,b)=>b.at-a.at)};
+      // Pages of 20, newest first; `before` is the key of the oldest entry shown.
+      let query = db.ref('audit').orderByKey();
+      if (body.before !== undefined) {
+        check(typeof body.before === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(body.before),'Invalid cursor');
+        query = query.endBefore(body.before);
+      }
+      const rows = Object.entries((await query.limitToLast(20).get()).val() || {})
+        .sort(([x],[y]) => y.localeCompare(x));
+      const entries = rows.map(([key,row]) => ({key,...row}));
+      return rows.length === 20 ? {entries,before:rows.at(-1)[0]} : {entries};
     }
     fail(400,'Unknown operation');
   }
 
-  return {access,run,audit};
+  return {access,run,audit,pruneAudit,registerDevice};
 }
 
 module.exports = {createDomain,validUid,validEmail,validName,change};

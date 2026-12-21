@@ -4,9 +4,14 @@ const {createActions}=require('./actions');
 const {randomInt}=require('node:crypto');
 
 function failure(e) {
-  return Number.isInteger(e?.status) && e.status>=400 && e.status<500 ?
-    {error:e.message,expired:e.status===401} : {error:'Service unavailable. Retry later'};
+  if (!(Number.isInteger(e?.status) && e.status>=400 && e.status<500)) return {error:'Service unavailable. Retry later'};
+  const body={error:e.message,expired:e.status===401};
+  if (e.reauth) body.reauth=true;
+  return body;
 }
+// Offline events the console may report after reconnecting (offline_mode.h).
+const OFFLINE_KINDS=new Set(['code_ok','code_wrong','locked','command','wifi']);
+const OFFLINE_CMDS=new Set(['','START','PAUSE','RESUME','RESET','CONNECT']);
 function send(ws,msg) {
   check(ws?.readyState===1 && ws.bufferedAmount<32768,503,'Disconnected');
   ws.send(JSON.stringify(msg));
@@ -35,11 +40,13 @@ function createBridge({security,domain,db}) {
       if (device) { try {send(device.ws,{type:'refresh',seq:++seq});} catch {device.ws.terminate();} }
     }
   };
-  const {action,command,release}=createActions({security,domain,box});
-  function logout(key) {
+  const {action,command,commandResult,release}=createActions({security,domain,box});
+  const record=(uid,op,target,extra)=>domain.audit ? domain.audit(uid,op,target,extra).catch(()=>{}) : Promise.resolve();
+  let lastPrune=0;
+  function logout(key,source) {
     if (!key) return;
     release(key);
-    security.logout(key);
+    security.logout(key,source);
     for (const c of clients.values()) if (c.key===key) c.ws.close(4401);
   }
   async function browser(ws,key) {
@@ -87,6 +94,7 @@ function createBridge({security,domain,db}) {
   }
   function closeDevice(d) {
     if (d!==device) return;
+    record(d.uid,'device.disconnect','',{status:'applied',source:'device'});
     device=null; state=null;
     logout(d.key);
     for (const p of pending.values()) {clearTimeout(p.timer); p.reject(new Error('offline'));}
@@ -95,7 +103,7 @@ function createBridge({security,domain,db}) {
   }
   async function touch(d,m) {
     const b=m.body;
-    if (b?.op==='logout') {logout(d.key); d.key=null; d.serial++; return;}
+    if (b?.op==='logout') {logout(d.key,'touch'); d.key=null; d.serial++; return;}
     check(!d.busy && Number.isSafeInteger(m.id) && b);
     d.busy=true;
     const serial=d.serial;
@@ -107,8 +115,11 @@ function createBridge({security,domain,db}) {
         if (device!==d || d.serial!==serial) return logout(login.key);
         d.key=login.key;
         response=login.account;
-      } else response=await action(d.key,b);
-    } catch(e) {response=failure(e);}
+      } else response=await action(d.key,b,'touch');
+    } catch(e) {
+      // The touchscreen re-enters the password by signing in again.
+      response=e?.reauth ? {error:'Sign in again to confirm this change',expired:true} : failure(e);
+    }
     finally {d.busy=false;}
     if (d===device && d.serial===serial) {
       if (Buffer.byteLength(JSON.stringify(response))>7500) response={error:'Response too large'};
@@ -127,12 +138,26 @@ function createBridge({security,domain,db}) {
           check(!device && !d.token);
           d.token=m.token;
           d.uid=await security.device(d.token);
+          try { await domain.registerDevice(d.uid,m.install); }
+          catch (e) { await record(d.uid,'device.install_conflict',typeof m.install==='string'?m.install:'',{status:'denied',source:'device'}); throw e; }
           check(!device && ws.readyState===1);
           device=d; clearTimeout(timeout); seq=0;
+          await record(d.uid,'device.connect',m.install,{status:'applied',source:'device'});
           return send(ws,{type:'ready'});
         }
         check(d===device);
         if (m.type==='touch') return await touch(d,m);
+        if (m.type==='offlineAudit') {
+          // Events from offline mode, kept in the console's flash until stored here.
+          const list=Array.isArray(m.entries) ? m.entries.slice(0,32) : [];
+          for (const e of list) {
+            if (!e || !OFFLINE_KINDS.has(e.kind)) continue;
+            await record(d.uid,'offline.'+e.kind,OFFLINE_CMDS.has(e.cmd)?e.cmd:'',
+              {status:e.ok===false?'denied':'applied',source:'offline',
+               eventAt:Number.isSafeInteger(e.at)&&e.at>1700000000000?e.at:undefined});
+          }
+          return send(ws,{type:'auditSaved',n:list.length});
+        }
         if (m.type==='reply') {
           const p=pending.get(m.seq);
           if (!p) return;
@@ -141,6 +166,7 @@ function createBridge({security,domain,db}) {
         }
         check(['state','event','ack'].includes(m.type));
         if (m.type==='state') {state=m;d.seen=Date.now();}
+        if (m.type==='ack') commandResult(m.route,m.id,m.ok,m.reason).catch(()=>{});
         for (const c of clients.values()) {
           if (m.type==='ack' && m.route!==c.route) continue;
           forward(c,m,m.type==='state' ? m.playerId : m.scope);
@@ -156,9 +182,13 @@ function createBridge({security,domain,db}) {
     try {
       if (Date.now()-d.seen>20000) return d.ws.terminate();
       await security.device(d.token);
+      if (Date.now()-lastPrune>86400000 && domain.pruneAudit) {
+        lastPrune=Date.now();
+        domain.pruneAudit().catch(()=>{});
+      }
       const key=d.key;
       if (key) {
-        try {await security.authorize(key);}
+        try {await security.authorize(key,{active:false});}
         catch {
           if (d.key===key) {logout(key); d.key=null; d.serial++;send(d.ws,{type:'lock'});}
         }

@@ -502,6 +502,13 @@ function createConsoleLink(handlers, sim) {
       }
       return;
     }
+    if (msg.type === 'wifi') {                            // offline mode: result of a Wi-Fi change
+      const why = { CONFIRM_REQUIRED: 'It was not confirmed.', GAME_RUNNING: 'Finish or reset the game first.',
+        INVALID: 'Check the network name and password (8–63 characters).' }[msg.reason] || 'It was refused.';
+      window.alert(msg.ok ? `The console is trying “${msg.ssid}”. This page disconnects while it switches.`
+        : 'The console did not change its network. ' + why);
+      return;
+    }
     if (msg.type === 'offline' && msg.ended) {            // internet is back: use the normal dashboard
       if (!offlineNoticeShown) {
         offlineNoticeShown = true;
@@ -1126,7 +1133,7 @@ function drawStars() {
 /* ---------- 8. Boot ---------- */
 (async function boot() {
   if (OFFLINE_LOCAL) {
-    const link = document.querySelector('.settings-link');   // accounts need the gateway
+    const link = document.querySelector('a.settings-link');   // accounts need the gateway
     if (link) link.hidden = true;
   } else if (!CONFIG.SIMULATION) {
     if (location.protocol !== 'https:') return location.replace('settings.html');
@@ -1154,6 +1161,23 @@ function drawStars() {
   else if (OFFLINE_LOCAL) {
     const badge = document.getElementById('simBadge');
     badge.textContent = 'Offline mode (local)';
+    // Move the console to another network (G8). Signed in with the access code
+    // only; the console refuses during a game and logs every change.
+    const btn = document.getElementById('offlineWifiBtn');
+    const dialog = document.getElementById('offlineWifiDialog');
+    const ssid = document.getElementById('offlineSsid'), pass = document.getElementById('offlinePass');
+    if (btn && dialog && typeof dialog.showModal === 'function') {
+      btn.hidden = false;
+      btn.addEventListener('click', () => { ssid.value = ''; pass.value = ''; dialog.returnValue = ''; dialog.showModal(); });
+      dialog.addEventListener('close', () => {
+        const name = ssid.value.trim(), secret = pass.value;
+        pass.value = '';
+        if (dialog.returnValue !== 'connect' || !name) return;
+        if (!window.confirm(`Switch the console to “${name}”? It may go offline briefly.`)) return;
+        if (!link.send({ type: 'wifi', ssid: name, password: secret, confirm: true }))
+          window.alert('Not connected to the console.');
+      });
+    }
   } else {
     document.getElementById('simBadge').hidden = true;
     // A role change or sign-out in another tab invalidates this page, including its result snapshot.

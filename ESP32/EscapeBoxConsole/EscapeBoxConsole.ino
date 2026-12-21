@@ -1,36 +1,20 @@
 /* =====================================================================
- * EscapeBoxConsole.ino · Group 6 · the console firmware (POC)
- * Task 8 (Alice): the website and cloud code merged into Nour's console code.
+ * EscapeBoxConsole.ino · Group 6 · the console firmware
  *
- *   From Nour  (Unit Tests/tft_nfc_integration_test.ino, Display/, console_pins.h):
- *     ILI9341 2.8" display (maze, player, result) + PN532 card reader (I2C)
- *   From Alice (Tasks 3–7):
- *     web_server.h  dashboard at http://<console-ip>/
- *     ws_link.h     ws://<console-ip>/ws  (protocol v1.1 commands, state, events)
- *     firebase_link.h + game_results.h  results at /sessions/<sessionId>
- *   Game logic (state machine, timer, fixed 5×5 maze, session IDs in NVS):
- *     the tested ConsoleTest version, unchanged. The display draws the same MAZE_ART.
+ * PRODUCTION BUILD: ESCAPE_GATEWAY must stay defined. Browsers and the
+ * touchscreen reach the console only through the authenticated HTTPS gateway
+ * (backend/); the console itself has no open listener. Roles and scopes are
+ * checked by the gateway and again here (admin_auth.h, gateway_commands.h).
+ * Offline: an access point + a code shown only on this screen (offline_mode.h).
+ * Provisioning over USB: tools/provision_device.py. See
+ * Documentation/admin_management.md.
  *
- *   From Jawad: HandReceiver (ESP-NOW): the hand unit's tilt moves the robot,
- *     its button is the CONFIRM after Resume.
- *
- * NOT YET IN THIS VERSION: LEDs + speaker (Nour).
- * Serial Monitor test keys: w a s d = tilt, b = button, h = hand link on/off,
- *   H = hand unit status, c/v = test cards, N = NFC retry, i = status
- *
- * Wi-Fi (CONSOLE_OWN_WIFI 0, default): the console joins the network saved on the
- *   board (the phone hotspot) and shows the website address at the bottom of the
- *   screen. With no saved network it makes its own network instead (see below).
- *
- * Credentials: only in secrets_local.h (git-ignored). Never put them here.
+ * Hardware: ILI9341 + XPT2046 touch, Seeed PN532 on I2C (Nour), hand unit over
+ * ESP-NOW (Jawad: HandReceiver), dashboard + cloud (Alice).
  * BEFORE COMPILING (from the repo root):  python3 tools/build_website.py
- * Libraries: ESP Async WebServer + Async TCP (ESP32Async), ArduinoJson 7.x,
- *   FirebaseClient 2.x (Mobizt), Adafruit ILI9341 + Adafruit GFX,
- *   PN532 by Seeed Studio (github.com/Seeed-Studio/PN532): the library that reads
- *   cards on Nour's board. No IRQ/RESET wires needed.
- * Tools → Partition Scheme → "Huge APP (3MB No OTA/1MB SPIFFS)": with the default
- *   scheme the flash is 96 % full.
+ * Tools -> Partition Scheme -> "Minimal SPIFFS (1.9MB APP with OTA)".
  * ===================================================================== */
+#define ESCAPE_GATEWAY 1
 /* ---------- DEVELOPER PERFORMANCE MEASUREMENTS (mentor feedback) ----------
  * 1 = measure real response times and print them to the Serial Monitor only
  *     (keys: p = report, x = reset). Nothing changes on the display, the
@@ -51,33 +35,43 @@
 
 #include "console_pins.h"
 #include "wifi_manager.h"
-#include "web_server.h"
 #include "ws_link.h"
 #include "firebase_link.h"
-#include "player_store.h"
 #include "game_results.h"
 #include "perf_metrics.h"
 #include "espnow_perf.h"
+#include "admin_auth.h"
+#include "touch_xpt2046.h"
+#include "wifi_settings_ui.h"
+#include "offline_screen.h"
+#include "wifi_settings_web.h"
 #include "HandReceiver.h"                   // Jawad's hand unit receiver (ESP-NOW)
+#if __has_include("build_info.h")
+#include "build_info.h"                     // commit of this build (tools/build_website.py)
+#else
+#define BUILD_COMMIT "unknown (run tools/build_website.py)"
+#endif
+
+#ifndef ESCAPE_GATEWAY
+#error "EscapeBoxConsole must be built with ESCAPE_GATEWAY (authenticated gateway mode)."
+#endif
+
+/* Serial test keys that move the robot, press the hand button or fake the
+ * hand link. Off in production: anyone with a USB cable could play. */
+#ifndef CONSOLE_SERIAL_TEST_KEYS
+#define CONSOLE_SERIAL_TEST_KEYS DEBUG_MODE
+#endif
 
 HandReceiver hand;
 
-/* 0 = join the network saved on the board (phone hotspot). The hand unit follows
- *     the hotspot's channel only in unicast mode: if it shows "Disconnected", give it
- *     the console MAC once (type  mac <MAC>  in its Serial Monitor, see HandUnit/README.md).
- * 1 = the console makes its own Wi-Fi network on channel 1 (no router needed; the
- *     hand unit and the website work, the cloud does not). */
-#ifndef CONSOLE_OWN_WIFI
-#define CONSOLE_OWN_WIFI 0
+#ifndef TFT_ROTATION
+#define TFT_ROTATION 0                      // portrait. Use 2 if the picture is upside down.
 #endif
-#define CONSOLE_AP_SSID "EscapeBox-6"
-#define CONSOLE_AP_PASS "escapebox6"        // local test network only, shown on the screen
-
 const uint32_t RFID_I2C_HZ = 100000;        // pins: console_pins.h (NFC_SDA, NFC_SCL)
 const uint8_t RFID_I2C_ADDR = 0x24;
 
 uint8_t playerLevel = 1;
-uint32_t identifiedGeneration = 0;
+uint32_t identifiedVersion = 0;
 
 /* The fixed maze. MUST be identical to CONFIG.MAZE in Website/script.js. */
 static const char *const MAZE_ART[] = {
@@ -103,15 +97,21 @@ Adafruit_ILI9341 tft(TFT_CS, TFT_DC, TFT_RST);
 PN532_I2C pn532_i2c(Wire);
 PN532 nfc(pn532_i2c);
 bool nfcOk = false;
+TouchXpt2046 touch;                         // XPT2046 on the display PCB (T_CS = TOUCH_CS)
+WifiSettingsUi wifiUi;
+OfflineScreen offlineScreen;                // offline access details (BOOT button while offline)                      // Wi-Fi settings screens (administrators)
+const uint8_t BOOT_BUTTON_PIN = 0;          // the DevKit's BOOT button: hold 3 s = physical setup mode
+const uint32_t SETUP_HOLD_MS = 3000;
+uint32_t bootHeldSince = 0;
 
 ConsoleState game;
-
+Preferences prefs;
 uint32_t lastTick = 0, tiltSince = 0;
 uint32_t lastRfidPoll = 0, rfidArmedAt = 0;
 bool rfidArmed = false;                     // the PN532 is searching for a card
 uint8_t rfidFails = 0;                      // commands in a row the reader did not accept
 uint16_t pauses = 0;
-char lastEndedSession[SESSION_ID_SIZE] = "";
+char lastEndedId[SESSION_ID_SIZE] = "";     // session ID of the last finished game (shown after RESET)
 GameResult lastEndedResult = GameResult::NONE;
 char lastUnknownCard[24] = "";
 bool screenDirty = true;                    // redraw the whole screen
@@ -231,24 +231,19 @@ void drawMaze() {
 }
 
 /* Bottom line: address and cloud (helps the facilitator during setup). */
-bool ownWifiOn() { return (WiFi.getMode() & WIFI_AP) != 0; }
 uint32_t linksKey() {
-  if (isWiFiConnected()) return (uint32_t)WiFi.localIP() ^ (firebaseConnected() ? 1u : 0u);
-  if (ownWifiOn()) return 2u;
-  WifiStatus ws; wifiGetStatus(ws);
-  return 4u + (uint32_t)ws.state;
+  if (offlineActive()) return 2u + offlineDashboards();
+  return isWiFiConnected() ? (uint32_t)WiFi.localIP() ^ (firebaseConnected() ? 1u : 0u) : 0;
 }
 void drawLinks() {
   shownLinks = linksKey();
   char text[52];
-  if (isWiFiConnected()) {
-    snprintf(text, sizeof(text), "http://%s/  Cloud %s", WiFi.localIP().toString().c_str(), firebaseConnected() ? "OK" : "offline");
-  } else if (ownWifiOn()) {
-    snprintf(text, sizeof(text), "%s / %s / %s", CONSOLE_AP_SSID, CONSOLE_AP_PASS, WiFi.softAPIP().toString().c_str());
+  if (offlineActive()) {
+    snprintf(text, sizeof(text), "OFFLINE - local access: hold BOOT (%u)", offlineDashboards());
+  } else if (isWiFiConnected()) {
+    snprintf(text, sizeof(text), "%s  Cloud %s", ADMIN_HOST, firebaseConnected() ? "OK" : "offline");
   } else {
-    WifiStatus ws; wifiGetStatus(ws);
-    if (ws.savedSsid[0]) snprintf(text, sizeof(text), "Connecting to %s...", ws.savedSsid);
-    else snprintf(text, sizeof(text), "WiFi not connected");
+    snprintf(text, sizeof(text), "WiFi not connected");
   }
   tft.fillRect(0, 308, TFT_W, 12, C_BG);
   centered(text, 310, 1, C_SOFT);
@@ -267,14 +262,14 @@ void drawScreen() {
       tft.drawLine(106,94,117,105,C_GOAL);
       tft.drawLine(117,105,135,82,C_GOAL);
       centered("Welcome", 145, 3, ILI9341_WHITE);
-      centered(game.playerName, 179, 4, C_SOFT);
+      centered(game.playerName, 179, strlen(game.playerName)>10 ? 2 : 4, C_SOFT);
       centered("Press Start", 236, 2, ILI9341_WHITE);
       centered("on the website", 258, 2, ILI9341_WHITE);
     } else {
       centered(nfcOk ? "Scan your card" : "NFC ERROR", 112, 3, C_SOFT);
       if (lastUnknownCard[0]) {
-        centered("Unknown card", 160, 2, ILI9341_YELLOW);
-        centered(lastUnknownCard, 190, 2, ILI9341_WHITE);
+        centered(players::cache.conflict ? "Sync conflict" : "Card not active", 160, 2, ILI9341_YELLOW);
+        centered("Ask an administrator", 190, 1, ILI9341_WHITE);
       } else {
         centered(nfcOk ? "Waiting for player" : "Check reader / send N", 165, 2, ILI9341_WHITE);
       }
@@ -331,20 +326,15 @@ void displayLoop() {
   if (game.timeLeft != shownTimeLeft) drawTimer();
 }
 
-/* The console's own Wi-Fi network, on the hand unit's channel (CONSOLE_OWN_WIFI,
- * or when no network is saved on the board). */
-void startOwnWifi() {
-  WiFi.mode(WIFI_AP_STA);
-  if (WiFi.softAP(CONSOLE_AP_SSID, CONSOLE_AP_PASS, HAND_ESPNOW_CHANNEL, 0, 2)) {
-    Serial.printf("[WIFI] console network \"%s\" on channel %u. Join it, then open http://%s/\n",
-                  CONSOLE_AP_SSID, HAND_ESPNOW_CHANNEL, WiFi.softAPIP().toString().c_str());
-  } else {
-    Serial.println("[WIFI] ERROR: the console network could not start");
-  }
+/* ---------- helpers ---------- */
+/* BOOT button held 3 s (only while no game is running) = physical setup mode. */
+bool bootButtonHeld() {
+  if (digitalRead(BOOT_BUTTON_PIN) == HIGH) { bootHeldSince = 0; return false; }
+  if (!bootHeldSince) bootHeldSince = millis();
+  if (millis() - bootHeldSince < SETUP_HOLD_MS) return false;
+  bootHeldSince = 0;
+  return true;
 }
-
-/* Firebase keys still the template's placeholders? Then the cloud is off. */
-bool cloudConfigured() { return strncmp(FIREBASE_API_KEY, "YOUR", 4) != 0 && FIREBASE_API_KEY[0]; }
 
 /* The hand unit must send on the console's exact Wi-Fi channel. On a nearby
  * channel some messages still get through, so the link looks up but moves are lost. */
@@ -357,11 +347,10 @@ void handChannelCheck() {
   if (theirs && ours && theirs != ours && millis() - lastWarn > 10000) {
     lastWarn = millis();
     Serial.printf("[hand] WARNING: the hand unit sends on channel %u, the console is on channel %u. "
-                  "Moves get lost. Restart the hand unit (EN button or unplug) so it searches again.\n", theirs, ours);
+                  "Restart the hand unit so it searches again.\n", theirs, ours);
   }
 }
 
-/* ---------- helpers ---------- */
 void sendState() {
 #if DEBUG_MODE
   perfStateSends++;
@@ -389,12 +378,16 @@ void handleCommand(const WsCommand &c) {
   switch (c.cmd) {
     case WsCmd::START: {
       if (game.state != GameState::IDLE) { wsSendAck(c, WS_INVALID_STATE); return; }
-      if (!game.playerId[0]) { wsSendAck(c, WS_NO_PLAYER); return; }
-      if (resultsQueueFull()) { wsSendAck(c, "RESULTS_QUEUE_FULL"); return; }
-      if (!sessionIdNext(game.sessionId, sizeof(game.sessionId))) {
-        wsSendAck(c, "SESSION_STORAGE_ERROR");
+      if (resultsQueueFull()) {                        // never lose a result: 5 are still waiting for upload
+        Serial.println("[GAME] START refused: 5 results wait for upload. Connect the console to the internet.");
+        wsSendAck(c, "RESULTS_QUEUE_FULL");
         return;
       }
+      if (!game.playerId[0] || players::scan.token || identifiedVersion!=players::generation) { wsSendAck(c, WS_NO_PLAYER); return; }
+      // Globally unique ID "S-<install>-<counter>" (session_id.h), saved in NVS
+      // BEFORE the game begins (§8): resets, flash erasure and other consoles
+      // can never produce an ID that is already in Firebase.
+      if (!sessionIdNext(game.sessionId, sizeof(game.sessionId))) { wsSendAck(c,"SESSION_STORAGE"); return; }
       resetLiveFields();
       game.result = GameResult::NONE;
       game.resultSaved = SaveStatus::NONE;
@@ -415,11 +408,12 @@ void handleCommand(const WsCommand &c) {
       break;
     case WsCmd::RESET:
       game.state = GameState::IDLE;
+      game.timeLimit=TIME_LIMIT;
       game.playerId[0] = 0; game.playerName[0] = 0;
       lastUnknownCard[0] = 0;
       resetLiveFields();
-      if (*lastEndedSession) {                          // keep showing the last finished game (§3)
-        strlcpy(game.sessionId, lastEndedSession, sizeof(game.sessionId));
+      if (lastEndedId[0]) {                            // keep showing the last finished game (§3)
+        strlcpy(game.sessionId, lastEndedId, sizeof(game.sessionId));
         game.result = lastEndedResult;
         game.resultSaved = resultsIsPending(game.sessionId) ? SaveStatus::PENDING : SaveStatus::SAVED;
       } else {
@@ -440,7 +434,7 @@ void endGame(GameResult r) {
   game.tilt = Tilt::NONE;
   game.resultSaved = SaveStatus::PENDING;
   wsSendEvent(r == GameResult::SUCCESS ? "GOAL_REACHED" : "TIME_UP");
-  strlcpy(lastEndedSession, game.sessionId, sizeof(lastEndedSession));
+  strlcpy(lastEndedId, game.sessionId, sizeof(lastEndedId));
   lastEndedResult = r;
 
   GameRecord rec;                                      // protocol §8
@@ -490,32 +484,37 @@ void pressButton() {
   sendState();
 }
 
-/* A card was read (or typed on Serial). Cards count only in IDLE (protocol §2). */
+/* A card was read. Cards count only in IDLE (protocol §2). */
+void clearIdentification() {
+  if (!game.playerId[0]) return;
+  game.playerId[0]=game.playerName[0]=0;
+  game.timeLeft=game.timeLimit=TIME_LIMIT;
+  sendState();
+}
 void scanCard(const char *uid) {
-  if (game.state != GameState::IDLE) return;
-  if (const players::Profile *p = players::identifyCard(uid)) {
-    if (!strcmp(game.playerId, p->id) && !lastUnknownCard[0]) return;
-    strlcpy(game.playerId, p->id, sizeof(game.playerId));
-    strlcpy(game.playerName, p->name, sizeof(game.playerName));
-    playerLevel = p->level;
-    identifiedGeneration = players::generation;
-    lastUnknownCard[0] = 0;
-    Serial.printf("[RFID] player %s identified (%s)\n", p->name, uid);
-    wsSendEvent("PLAYER_IDENTIFIED");
-    sendState();
+  if (game.state != GameState::IDLE || players::scan.token) return;
+  const auto *p=players::cache.dir.identify(uid);
+  if (p && players::storageOk && !players::cache.conflict) {
+      if (!strcmp(game.playerId,p->id)) return;
+      identifiedVersion=players::generation;
+      playerLevel=p->level;
+      game.timeLimit=game.timeLeft=players::settings.seconds[playerLevel-1];
+      strlcpy(game.playerId,p->id,sizeof(game.playerId));
+      strlcpy(game.playerName,p->name,sizeof(game.playerName));
+      lastUnknownCard[0] = 0;
+      Serial.println("[RFID] player identified");
+      wsSendEvent("PLAYER_IDENTIFIED");
+      sendState();
 #if DEBUG_MODE
-    if (perfCardUidUs) PERF_RECORD_SINCE(PERF_NFC_UID_TO_IDENTIFIED, perfCardUidUs);   // real PN532 reads only
+      if (perfCardUidUs) PERF_RECORD_SINCE(PERF_NFC_UID_TO_IDENTIFIED, perfCardUidUs);   // real PN532 reads only
 #endif
-    return;
+      return;
   }
-  if (game.playerId[0]) {
-    game.playerId[0] = game.playerName[0] = 0;
-    sendState();
-  }
+  clearIdentification();
   if (!strcmp(lastUnknownCard, uid)) return;           // report an unknown card once, not every poll
   strlcpy(lastUnknownCard, uid, sizeof(lastUnknownCard));
-  Serial.printf("[RFID] unknown card %s  (check the player directory)\n", uid);
-  wsSendEvent("CARD_UNKNOWN", "cardId", uid);
+  Serial.println("[RFID] card unavailable");
+  wsSendEvent("CARD_UNKNOWN");
   screenDirty = true;
 }
 
@@ -558,7 +557,7 @@ void rfidLoop() {
 #endif
   char text[21];
   for (uint8_t i = 0; i < r[5]; i++) snprintf(text + 2 * i, 3, "%02X", r[6 + i]);
-  scanCard(text);
+  if (!players::capture(text)) scanCard(text);
 #if DEBUG_MODE
   perfCardUidUs = 0;
 #endif
@@ -613,8 +612,7 @@ void handleKey(char k) {
   if (k == 'x') { perfReset(); espNowPerfReset(); return; }
 #endif
   switch (k) {
-    case 'c': scanCard("04A1B2C3"); break;
-    case 'v': scanCard("04D5E6F7"); break;
+#if CONSOLE_SERIAL_TEST_KEYS
     case 'w': tilt(Tilt::UP); break;
     case 'a': tilt(Tilt::LEFT); break;
     case 's': tilt(Tilt::DOWN); break;
@@ -626,12 +624,13 @@ void handleKey(char k) {
       wsSendEvent(game.handConnected ? "HAND_CONNECTED" : "HAND_DISCONNECTED");
       sendState();
       break;
+#endif
+    case 'H':
+      hand.printStatus(millis());
+      break;
     case 'n': case 'N':
       if (game.state == GameState::IDLE) initNFC();
       else Serial.println("[RFID] Reset to IDLE before retrying NFC.");
-      break;
-    case 'H':
-      hand.printStatus(millis());
       break;
     case 'i':
       Serial.printf("[STATUS] %s | player %s | session %s | %us left | robot (%u,%u) | moves %u | browsers %u | NFC %s | Firebase %s | queued %u | heap %u (min %u)\n",
@@ -642,6 +641,15 @@ void handleKey(char k) {
       break;
     default: break;
   }
+}
+
+/* A different game already had this ID in Firebase (left untouched): the
+ * result was re-filed under a new ID. Keep the screen and dashboards in step. */
+void onResultRenamed(const char *oldId, const char *newId) {
+  if (!strcmp(game.sessionId, oldId)) strlcpy(game.sessionId, newId, sizeof(game.sessionId));
+  if (!strcmp(lastEndedId, oldId)) strlcpy(lastEndedId, newId, sizeof(lastEndedId));
+  screenDirty = true;
+  sendState();
 }
 
 void onResultSaved(const char *id) {
@@ -657,14 +665,14 @@ void setup() {
   Serial.begin(115200);
   delay(300);
   Serial.println();
-  Serial.println("=== Escape Box · Console (Task 8 merge) ===");
+  Serial.printf("=== Escape Box · Console · build %s ===\n", BUILD_COMMIT);
 
-  // Display (Nour): touch controller off, hardware SPI.
-  pinMode(TOUCH_CS, OUTPUT);
-  digitalWrite(TOUCH_CS, HIGH);
+  // Display (Nour) and its touch chip, both on hardware SPI.
+  touch.begin(TOUCH_CS);                               // keeps T_CS high between reads
+  pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
   SPI.begin(TFT_SCLK, TFT_MISO, TFT_MOSI);
   tft.begin(10000000);
-  tft.setRotation(0);
+  tft.setRotation(TFT_ROTATION);
   tft.setTextWrap(false);
   tft.fillScreen(ILI9341_BLACK);
   tft.setTextColor(ILI9341_WHITE);
@@ -672,8 +680,13 @@ void setup() {
   tft.setCursor(20, 100);
   tft.print("Starting...");
 
+  if (!deviceSetup::begin()) {
+    centered("USB setup required",110,2,ILI9341_WHITE);
+    return;
+  }
   initNFC();
 
+  prefs.begin("console", false);                       // the real session counter (§8)
   game.timeLimit = TIME_LIMIT;
   game.mazeSize = N;
   game.goalX = N - 1; game.goalY = N - 1;
@@ -685,65 +698,47 @@ void setup() {
   WiFi.onEvent(perfOnWiFiEvent);
   perfWifiBeginUs = perfNowUs();
 #endif
-#if CONSOLE_OWN_WIFI
-  startOwnWifi();
-#else
-  wifiManagerBegin();                                  // the network saved on the board (phone hotspot)
-  {
-    WifiStatus ws; wifiGetStatus(ws);
-    if (!ws.savedSsid[0]) {
-      Serial.println("[WIFI] no network saved on this board: the console makes its own network");
-      startOwnWifi();
-    } else {
-      Serial.printf("[WIFI] joining \"%s\" (turn the hotspot on, 2.4 GHz)\n", ws.savedSsid);
-      for (uint32_t t0 = millis(); !isWiFiConnected() && millis() - t0 < 20000;) { wifiManagerLoop(); delay(50); }
-      if (!isWiFiConnected()) Serial.println("[WIFI] not connected yet: keeps trying in the background");
-    }
-  }
-  wifiOnChannelChange([](uint8_t ch) {
-    Serial.printf("[hand] console is now on Wi-Fi channel %u (the hand unit follows it in unicast mode)\n", ch);
-  });
-#endif
-  hand.begin();                                        // ESP-NOW receiver, after Wi-Fi is started
-  startWebServer();
   players::begin(nfcOk);
-  resultsBegin();
-  startWebSocket();
-  if (cloudConfigured()) startFirebase();             // placeholder keys: no sign-in attempts (and no log flood)
-  else Serial.println("[FIREBASE] no keys in secrets_local.h: results stay on the console");
-  resultsOnSaved(onResultSaved);
-  resultsOnRenamed([](const char *oldId, const char *newId) {
-    if (!strcmp(lastEndedSession, oldId)) strlcpy(lastEndedSession, newId, sizeof(lastEndedSession));
-    if (!strcmp(game.sessionId, oldId)) {
-      strlcpy(game.sessionId, newId, sizeof(game.sessionId));
-      sendState();
-    }
+  wifiManagerBegin();                                  // non-blocking: saved network (NVS) in the background
+  wifiOnChannelChange([](uint8_t ch) {
+    Serial.printf("[hand] console is now on Wi-Fi channel %u (the hand unit follows it)\n", ch);
   });
+  hand.begin();                                        // ESP-NOW receiver, after Wi-Fi is started
+  startWebSocket();
+  wifiUi.begin(tft, touch, TFT_ROTATION);
+  offlineScreen.begin(tft, touch);
+  resultsBegin();                                      // results saved before a reset / power cut (NVS)
+  startFirebase();
+  resultsOnSaved(onResultSaved);
+  resultsOnRenamed(onResultRenamed);
 #if DEBUG_MODE
   espNowPerfBeginResponder();                          // answers EspNowPerfTest pings (developer only)
   Serial.println("[PERF] DEBUG_MODE on: measurements print here. Keys: p = report, x = reset");
 #endif
-  Serial.println("Serial keys: w a s d = tilt, b = button, h = hand link, c/v = test cards, N = NFC retry, i = status");
+#if CONSOLE_SERIAL_TEST_KEYS
+  Serial.println("Serial keys: w a s d = tilt, b = button, h = hand link, H = hand status, N = NFC retry, i = status");
+#else
+  Serial.println("Serial keys: H = hand status, N = NFC retry, i = status");
+#endif
 }
 
 void loop() {
+  if (!deviceSetup::ready) { deviceSetup::poll(); return; }
 #if DEBUG_MODE
   const int64_t loopStartUs = perfNowUs();
 #endif
-  // Wi-Fi: reconnects by itself, but never during a game (a reconnect scans all
-  // channels and would interrupt the hand unit).
-  wifiSetQuiet(game.state == GameState::RUNNING || game.state == GameState::PAUSED || game.state == GameState::WAIT_READY);
+  // A reconnect attempt scans every channel and would cut the hand module's
+  // ESP-NOW link, so automatic reconnects wait while a game is being played.
+  const bool gameActive = game.state == GameState::RUNNING || game.state == GameState::WAIT_READY;
+  wifiSetQuiet(gameActive);
   wifiManagerLoop();
-  webServerLoop();
-  firebaseLoop();
-  players::reader = nfcOk;
-  if (game.state == GameState::IDLE || game.state == GameState::ENDED) players::sync();
-  if (game.state == GameState::IDLE && game.playerId[0] &&
-      (identifiedGeneration != players::generation || !players::storageOk)) {
-    game.playerId[0] = game.playerName[0] = 0;
-    sendState();
+  // Firebase work (TLS connect, sign-in, uploads) can hold loop() for seconds,
+  // so it runs only between games: the upload starts as soon as a game ENDs
+  // and is retried every 5 s while idle. Gameplay itself never waits for it.
+  if (!gameActive) {
+    firebaseLoop();
+    resultsLoop();
   }
-  resultsLoop();
   if (firebaseConnected() != game.firebaseConnected) {   // protocol §6 (b)
     game.firebaseConnected = firebaseConnected();
 #if DEBUG_MODE
@@ -753,9 +748,18 @@ void loop() {
     sendState();
   }
 
+  players::reader=nfcOk;
+  gatewayLoop(game);
+  offlineLoop(game, gateway::open(), gameActive);       // local dashboard only while the gateway is unreachable
+  if (!gameActive) players::sync();
+  if (game.state==GameState::IDLE && (identifiedVersion!=players::generation || players::scan.token))
+    clearIdentification();
   WsCommand c;
   while (wsNextCommand(c, game)) handleCommand(c);
-  while (Serial.available()) handleKey((char)Serial.read());
+  while (Serial.available()) {                         // JSON lines = USB Wi-Fi update (device_setup.h)
+    const char k = (char)Serial.read();
+    if (!deviceSetup::feed(k, game.state == GameState::IDLE || game.state == GameState::ENDED)) handleKey(k);
+  }
   rfidLoop();
 
   // Hand unit (ESP-NOW) -> game (Jawad's integration)
@@ -764,7 +768,7 @@ void loop() {
     else if (e == InputEvent::NavDown) tilt(Tilt::DOWN);
     else if (e == InputEvent::NavLeft) tilt(Tilt::LEFT);
     else if (e == InputEvent::NavRight) tilt(Tilt::RIGHT);
-    else if (e == InputEvent::Confirm) { Serial.println("[hand] PRESS"); pressButton(); }
+    else if (e == InputEvent::Confirm) pressButton();
   }
   handChannelCheck();
   switch (hand.takeLinkChange()) {
@@ -787,7 +791,20 @@ void loop() {
   }
   if (game.tilt != Tilt::NONE && millis() - tiltSince >= TILT_HOLD_MS) game.tilt = Tilt::NONE;
 
-  displayLoop();
+  // Wi-Fi settings (administrators): they own the screen while open.
+  if (offlineScreen.active()) {
+    if (offlineScreen.loop()) screenDirty = true;
+  } else if (wifiUi.active()) {
+    if (wifiUi.loop(gameActive)) screenDirty = true;       // closed: redraw the game screen
+  } else if (!gameActive) {
+    if (wifiUi.longPressed()) wifiUi.open(false);          // gateway requires sign-in
+    else if (bootButtonHeld()) {                           // physical access
+      if (offlineActive()) offlineScreen.open();           // offline: local access details
+      else wifiUi.open(true);                              // online: setup mode
+    }
+  }
+  if (!wifiUi.active() && !offlineScreen.active()) displayLoop();
+
   webSocketLoop(game);
 #if DEBUG_MODE
   perfRecordSince(PERF_LOOP_ITERATION, loopStartUs);

@@ -37,10 +37,33 @@
     });
     if (res.status === 401 && user) leave();
     const body = await res.json();
-    if (!res.ok) throw new Error(body.error || 'Request declined. Refresh and try again.');
+    if (!res.ok) throw Object.assign(new Error(body.error || 'Request declined. Refresh and try again.'), { reauth: !!body.reauth });
     return body;
   }
-  const api = (op, fields = {}) => post('action', { ...fields, op });
+  // Sensitive admin changes need the password entered in the last 5 minutes.
+  function askPassword() {
+    const dialog = $('reauthDialog'), input = $('reauthPassword');
+    return new Promise(resolve => {
+      input.value = '';
+      dialog.returnValue = '';
+      dialog.addEventListener('close', () => {
+        const value = dialog.returnValue === 'ok' ? input.value : '';
+        input.value = '';
+        resolve(value);
+      }, { once: true });
+      dialog.showModal();
+    });
+  }
+  async function api(op, fields = {}) {
+    try { return await post('action', { ...fields, op }); }
+    catch (e) {
+      if (!e.reauth) throw e;
+      const password = await askPassword();
+      if (!password) throw new Error('Not changed: password not confirmed.');
+      await post('reauth', { password });
+      return post('action', { ...fields, op });
+    }
+  }
   const change = (op, fields) => api(op, { ...fields, confirm: true });
   const validName = name => /^[a-zA-Z0-9 ._'-]{1,18}$/.test(name) && /[a-zA-Z0-9]/.test(name);
   const nameHint = 'Use 1–18 characters, including a letter or digit. Spaces, apostrophes, periods, underscores and hyphens are allowed.';
@@ -544,12 +567,18 @@
   $('filters').onsubmit = e => { e.preventDefault(); task(() => historyPage(false)); };
   $('more').onclick = () => task(() => historyPage(true));
 
-  async function loadAudit() {
-    const d = await api('audit');
-    $('entries').replaceChildren();
-    for (const a of d.entries) record('entries', [a.op, a.target].filter(Boolean).join(' · '), [[time(a.at), a.status].filter(Boolean).join(' · '), 'By ' + a.uid]);
-    if (!d.entries.length) return 'No actions logged yet.';
+  let auditBefore;
+  async function loadAudit(more = false) {
+    const d = await api('audit', more && auditBefore ? { before: auditBefore } : {});
+    if (!more) $('entries').replaceChildren();
+    for (const a of d.entries) record('entries', [a.op, a.target].filter(Boolean).join(' · '), [
+      [time(a.at), a.status, a.reason, a.source].filter(Boolean).join(' · '),
+      'By ' + a.uid + (a.eventAt ? ' · happened ' + time(a.eventAt) : '')]);
+    auditBefore = d.before;
+    $('olderAudit').hidden = !d.before;
+    if (!more && !d.entries.length) return 'No actions logged yet.';
   }
+  $('olderAudit').onclick = () => task(() => loadAudit(true));
   const levels = ['standard', 'advanced', 'expert'];
   async function loadSettings() {
     settings = await api('settings');

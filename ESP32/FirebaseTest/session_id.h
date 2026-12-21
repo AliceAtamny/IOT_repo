@@ -66,6 +66,14 @@ class SessionIds {
     return true;
   }
 
+  /** This console's current install ID (drawn and saved on first use; 0 if NVS fails).
+   *  Reported to the gateway, which registers "S-<install>-" as the console's
+   *  session-ID prefix for the Firebase rules. */
+  uint32_t install() {
+    const uint32_t v = store_.getU32("install", 0);
+    return v ? v : newInstall();
+  }
+
   /** A different game already has an ID of ours in Firebase: draw a new install
    *  ID (so this console stops colliding) and return a fresh ID. */
   bool renew(char *out, size_t len) {
@@ -106,6 +114,8 @@ inline SessionIds<NvsStore, uint32_t (*)()> &ids() { static SessionIds<NvsStore,
 
 /** Allocates the next session ID (saved in NVS first). */
 inline bool sessionIdNext(char *out, size_t len) { return session_id_detail::ids().next(out, len); }
+/** The current install ID (see SessionIds::install). */
+inline uint32_t sessionInstallId() { return session_id_detail::ids().install(); }
 /** Fresh ID after a conflict reported by Firebase (see game_results.h). */
 inline bool sessionIdRenew(char *out, size_t len) { return session_id_detail::ids().renew(out, len); }
 #endif
