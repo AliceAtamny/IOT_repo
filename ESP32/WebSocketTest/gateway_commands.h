@@ -69,7 +69,10 @@ inline void handle(JsonDocument &d,const ConsoleState &s) {
     c.id=d["id"] | -1; c.clientId=d["route"] | 0U; c.rxUs=PERF_NOW();
     const bool idleOrEnded=s.state==GameState::IDLE || s.state==GameState::ENDED;
     const bool resetIdle=c.cmd==WsCmd::RESET && d["anyScope"]==true && grants::resetsIdle(actor,role,idleOrEnded);
-    if (!c.clientId || c.id<0 || !(resetIdle || grants::controls(actor,role,d["scope"],s.playerId)) ||
+    const int level=d["level"] | 0;
+    const bool levelOk=c.cmd==WsCmd::LEVEL && grants::setsLevel(actor,role,level);
+    if (levelOk) c.level=(uint8_t)level;
+    if (!c.clientId || c.id<0 || !(resetIdle || levelOk || grants::controls(actor,role,d["scope"],s.playerId)) ||
         strcmp(d["session"] | "",s.sessionId) ||
         (c.cmd==WsCmd::RESET && d["confirm"]!=true) ||
         (c.cmd==WsCmd::START && (!players::storageOk || players::cache.conflict ||

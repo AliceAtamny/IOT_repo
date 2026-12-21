@@ -105,11 +105,13 @@ inline void command(const char *key, JsonObjectConst e, const ConsoleState &s) {
   if (!ws_link_detail::parseCmd(name, cmd)) { ackFor(key, by, name, id, "UNKNOWN_COMMAND"); return; }
   const bool idleOrEnded = s.state == GameState::IDLE || s.state == GameState::ENDED;
   const bool resetIdle = cmd == WsCmd::RESET && grants::resetsIdle(by, role, idleOrEnded);
+  const int level = e["level"] | 0;
+  const bool levelOk = cmd == WsCmd::LEVEL && grants::setsLevel(by, role, level);
   const bool sameSession = !strcmp(e["session"] | "", s.sessionId);
   const bool syncOk = cmd != WsCmd::START ||
     (players::storageOk && !players::cache.conflict && e["revision"] == players::cache.dir.revision &&
      e["settingsVersion"] == players::settings.version);
-  if (id < 0 || !(resetIdle || grants::controls(by, role, e["scope"] | "", s.playerId)) || !sameSession ||
+  if (id < 0 || !(resetIdle || levelOk || grants::controls(by, role, e["scope"] | "", s.playerId)) || !sameSession ||
       (cmd == WsCmd::RESET && e["confirm"] != true) || !syncOk) {
     ackFor(key, by, name, id, !syncOk ? "SYNC_REQUIRED" : "ACCESS_DENIED");
     return;
@@ -120,6 +122,7 @@ inline void command(const char *key, JsonObjectConst e, const ConsoleState &s) {
   strlcpy(slots[slot].by, by, sizeof(slots[slot].by));
   WsCommand c{};
   c.clientId = CLOUD_FLAG | slot; c.id = id; c.cmd = cmd; c.rxUs = PERF_NOW();
+  c.level = levelOk ? (uint8_t)level : 0;
   queue[queued++] = c;
 }
 

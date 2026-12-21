@@ -18,6 +18,12 @@ inline bool controls(const char *actor,const char *r,const char *scope,const cha
 inline bool resetsIdle(const char *actor,const char *r,bool idleOrEnded) {
   return idleOrEnded && actor && *actor && (role(r,"admin") || role(r,"facilitator"));
 }
+// Difficulty of the next game (LEVEL): any admin or facilitator (the gateway and
+// the database rules already checked the sessions permission). The console
+// accepts it only while IDLE, so it can never change a running game.
+inline bool setsLevel(const char *actor,const char *r,int level) {
+  return level>=1 && level<=3 && actor && *actor && (role(r,"admin") || role(r,"facilitator"));
+}
 inline bool sequence(uint32_t received,uint32_t &last) {
   if (received<=last) return false;
   last=received;

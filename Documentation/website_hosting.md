@@ -32,6 +32,19 @@ console screen asks for the player's chip. The chip-or-password choice (Jawad's
 console login) needs the gateway's player accounts, so it appears only in the
 gateway build.
 
+## Difficulty (levels 1–3)
+
+On the dashboard, the facilitator picks **Easy** (7×7 maze, 10 min), **Medium**
+(9×9, 8 min) or **Hard** (11×11, 6 min) under *Controls* before pressing Start.
+The console then makes a new random maze that can always be solved, shows the
+level on its screen, and sends the maze to every open dashboard. The picker is
+locked from Start until Reset; the console also refuses a `LEVEL` command
+during a game. Each saved session keeps its `level` and `mazeSize`.
+A player's profile difficulty is the default level when they log in, unless the
+facilitator already picked one. The minutes are the admin's game timers
+(*Game settings*, defaults 600 / 480 / 360 s): if the database still holds the
+old 300 / 240 / 180, change them there.
+
 ## How the console and the website talk
 
 ```

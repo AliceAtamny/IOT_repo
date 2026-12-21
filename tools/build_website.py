@@ -40,7 +40,7 @@ MODULE_FILES = ["web_server.h", "website_data.h", "wifi_manager.h", "ws_link.h",
                 "admin_auth.h", "touch_xpt2046.h", "ui_theme.h", "tft_keyboard.h", "wifi_settings_ui.h", "wifi_settings_web.h",
                 "player_model.h", "player_store.h", "player_admin.h", "player_touch.inc.h",
                 "admin_touch.inc.h", "account_touch.inc.h", "player_login.inc.h", "secure_link.h", "gateway_commands.h", "device_setup.h",
-                "offline_mode.h", "offline_screen.h", "session_id.h", "build_info.h", "cloud_commands.h"]
+                "offline_mode.h", "offline_screen.h", "session_id.h", "build_info.h", "cloud_commands.h", "maze.h"]
 # Jawad's hand-unit receiver, only for the console sketch: (sketch, copy name, source).
 EXTRA_FILES = [("ESP32/EscapeBoxConsole", n, "ESP32/HandReceiverTest/" + n)
                for n in ("HandReceiver.h", "HandReceiver.cpp", "HandLinkTracker.h", "HandLinkTracker.cpp", "common_types.h")]
