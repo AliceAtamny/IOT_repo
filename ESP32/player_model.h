@@ -26,6 +26,9 @@ struct Directory {
   }
 };
 inline bool hex(const char *s) { return strspn(s,"0123456789ABCDEF")==strlen(s); }
+inline bool validId(const char *s) {
+  return strlen(s)==22 && !strncmp(s,"P-",2) && hex(s+2);
+}
 inline bool validCard(const char *s) { return (strlen(s)==8 || strlen(s)==14) && hex(s); }
 inline bool validName(const char *s) {
   size_t n=strlen(s);
@@ -37,8 +40,7 @@ inline bool valid(const Directory &d) {
   if (d.count>capacity) return false;
   for (int i=0;i<d.count;i++) {
     const Profile &p=d.rows[i];
-    if (p.id[22] || p.name[18] || p.card[14] || strlen(p.id)!=22 ||
-        strncmp(p.id,"P-",2) || !hex(p.id+2) || !validName(p.name) ||
+    if (p.id[22] || p.name[18] || p.card[14] || !validId(p.id) || !validName(p.name) ||
         p.level<1 || p.level>3 || p.active>1 || d.find(p.id)!=i ||
         (*p.card && (!validCard(p.card) || d.owner(p.card)!=i))) return false;
   }
