@@ -2,7 +2,7 @@
 // console session. Never read the device's offline cache to build admin screens.
 enum class Reply : uint8_t {
   NONE, LOGIN, ACCOUNTS, LINKS, DIRECTORY, SCAN, SCAN_STATUS, CANCEL_SCAN,
-  HISTORY, AUDIT, SETTINGS, SAVED, CREATED, NETWORKS, NETWORK, CONNECT, HOTSPOT
+  HISTORY, AUDIT, SETTINGS, SAVED, CREATED, NETWORKS, NETWORK, CONNECT, HOTSPOT, PLAYER
 };
 Reply awaiting_ = Reply::NONE;
 uint32_t requestedAt_ = 0;
@@ -47,6 +47,7 @@ void clearSession() {
 }
 void message(const char *heading, const char *detail, bool lock = false) {
   if (lock) clearSession();
+  if (playerMode_) { retryPassword_=false; playerMessage(heading,detail); return; }
   go(Screen::MESSAGE);
   header(heading);
   text(8, 58, detail, 1, ui::TEXT);
@@ -149,7 +150,7 @@ void request(const char *op, Reply reply, bool confirmed=false) {
   submit(body,reply);
 }
 void submit(JsonDocument &body, Reply reply) {
-  if (!panel::online() || (!signedIn_ && reply!=Reply::LOGIN) ||
+  if (!panel::online() || (!signedIn_ && reply!=Reply::LOGIN && reply!=Reply::PLAYER) ||
       awaiting_!=Reply::NONE || panel::busy() || body.overflowed() || !panel::send(body)) {
     message("Request unavailable","Sign in and try again.",true);
     return;
@@ -160,6 +161,7 @@ void submit(JsonDocument &body, Reply reply) {
   go(Screen::WAIT);
   header(reply==Reply::LOGIN ? "Signing in" : "Please wait");
   line(84,"Checking with the service...",ui::MUTED);
+  if (reply==Reply::PLAYER) return;      // answers or times out by itself
   tile(5,signedIn_ ? "Sign out" : "Close",B_EXIT,ui::CORAL);
   drawButtons();
 }
@@ -183,6 +185,7 @@ void pollService(uint32_t now) {
   }
   if (reply==Reply::NONE) return;
   if (d["error"].is<const char *>()) {
+    if (reply==Reply::PLAYER) { playerDeclined(d); return; }
     message("Request declined", d["error"].as<const char *>(), reply==Reply::LOGIN);
     return;
   }
@@ -202,6 +205,7 @@ void pollService(uint32_t now) {
       go(Screen::HOME);
       break;
     }
+    case Reply::PLAYER: playerAccepted(d); break;
     case Reply::DIRECTORY:
       page_=static_cast<JsonDocument&&>(d);
       selectProfile(page_["players"].size() ? 0 : -1);

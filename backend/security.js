@@ -36,13 +36,16 @@ function createSecurity({auth, db, domain, apiKey, post = fetch}) {
   const sessions = new Map();
   const limit = rateLimiter();
   const invalid = () => check(false, 401, 'Sign in again');
-  async function identity(method, data) {
+  async function identityCall(method, data) {
     const url = 'https://identitytoolkit.googleapis.com/v1/accounts:' + method +
       '?key=' + encodeURIComponent(apiKey);
     const res = await post(url, {method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify(data), redirect:'error', signal:AbortSignal.timeout(8000)});
-    if (!res.ok) return null;
-    return res.json();
+    return {ok:res.ok, body:res.ok ? await res.json() : await res.json().catch(() => ({}))};
+  }
+  async function identity(method, data) {
+    const {ok, body} = await identityCall(method, data);
+    return ok ? body : null;
   }
   async function login(body, source) {
     // The touchscreen is one shared source: a higher per-console limit, while the
@@ -68,6 +71,44 @@ function createSecurity({auth, db, domain, apiKey, post = fetch}) {
       until:Math.min(token.exp * 1000,Date.now()+2700000)});
     await record(token.uid,'login.ok',account.role,{status:'applied',source:sourceOf(source)});
     return {key, account};
+  }
+  // A player signs in at the console without a card. It only identifies the
+  // player for the next game: no session is created and no rights are granted.
+  // Unlike login(), the answer says whether the name or the password was wrong
+  // (e.code). Staff accounts are reported as unknown players.
+  async function playerLogin(body, source) {
+    limit('login:'+source, source === 'touch' ? 30 : 8);
+    check(typeof body.username === 'string' && body.username.trim() && body.username.length <= 64 &&
+      typeof body.password === 'string' && body.password.length > 0 && body.password.length <= 256,400,'Enter username and password');
+    const username = body.username.trim(), from = sourceOf(source);
+    const deny = async (status, code, message, target = '', uid = 'anonymous') => {
+      await record(uid,'player.login.fail',target,{status:'denied',source:from,reason:code});
+      throw Object.assign(new Error(message),{status,code});
+    };
+    const found = await domain.findPlayers(username);
+    if (!found.length) await deny(404,'UNKNOWN_PLAYER','No player with this username',emailTag(username));
+    if (found.length > 1) await deny(409,'NAME_NOT_UNIQUE','Several players have this name. Use your email');
+    const {id, active, account} = found[0];
+    if (!active || (account && !account.active)) await deny(403,'PLAYER_INACTIVE','This player is not active',id);
+    if (!account) await deny(403,'NO_LOGIN','This player has no password login yet',id);
+    limit('email:'+account.email, 8, 300000);
+    const {ok, body:reply} = await identityCall('signInWithPassword',
+      {email:account.email, password:body.password, returnSecureToken:true});
+    if (!ok) {
+      const reason = String(reply?.error?.message || '').split(/[ :]/)[0];
+      if (reason === 'INVALID_LOGIN_CREDENTIALS' || reason === 'INVALID_PASSWORD')
+        await deny(403,'WRONG_PASSWORD','Wrong password',id,account.uid);
+      if (reason === 'EMAIL_NOT_FOUND') await deny(403,'NO_LOGIN','This player has no password login yet',id);
+      if (reason === 'USER_DISABLED') await deny(403,'PLAYER_INACTIVE','This player is not active',id);
+      check(!reason.startsWith('TOO_MANY_ATTEMPTS'),429,'Too many requests. Try again later');
+      throw new Error('Password check unavailable');        // never reported as a wrong password
+    }
+    const token = await auth.verifyIdToken(reply.idToken, true);
+    check(token.uid === account.uid);
+    const fresh = await domain.access(token.uid);           // account and profile are still active
+    check(fresh.role === 'player' && fresh.playerId === id);
+    await record(token.uid,'player.login.ok',id,{status:'applied',source:from});
+    return {player:{id}};
   }
   // Re-enter the password of the signed-in account: a fresh token makes the
   // session eligible for sensitive operations for STEP_UP_SECONDS.
@@ -140,6 +181,6 @@ function createSecurity({auth, db, domain, apiKey, post = fetch}) {
     if (s) record(s.uid,'logout','',{status:'applied',source:sourceOf(source)});
     sessions.delete(key);
   }
-  return {login,reauth,stepUp,reset,authorize,device,limit,sweep,logout};
+  return {login,playerLogin,reauth,stepUp,reset,authorize,device,limit,sweep,logout};
 }
 module.exports = {check,may,createSecurity,emailTag,ADMIN_IDLE_MS,STEP_UP_SECONDS};

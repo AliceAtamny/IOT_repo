@@ -87,7 +87,7 @@ function applyProfile(dir, body, card, users, id) {
   if (op === 'create') {
     if (Object.keys(profiles).length >= 16) fail(409, 'Directory full');
     if (profiles[id]) fail(409, 'ID collision. Retry');
-    check(card, 'Scan an NFC card first');
+    check(card || body.noCard === true, 'Scan an NFC card first');
     profiles[id] = {active:true};
   }
   const p = profiles[id];
@@ -128,6 +128,23 @@ function createDomain({auth,db}) {
       permit(PID.test(row.playerId) && await read('playerDirectory/profiles/' + row.playerId + '/active') === true);
     }
     return publicUser(uid,row);
+  }
+
+  // Players a typed username can mean: the email of a player account (exact, so
+  // it wins), otherwise the account name or the profile name. Case is ignored.
+  // Names need not be unique, so the caller must handle several matches.
+  async function findPlayers(username) {
+    const wanted = username.trim().toLowerCase();
+    const [data,dir] = await Promise.all([accountData(),directory()]);
+    const linked = new Map(accounts(data).filter(u => u.role === 'player').map(u => [u.playerId,u]));
+    const rows = Object.entries(dir.profiles || {}).map(([id,p]) => {
+      const u = linked.get(id);
+      return {id,name:p.name,active:p.active === true,
+        account:u ? {uid:u.uid,email:u.email,name:u.name,active:u.active} : null};
+    });
+    const byEmail = rows.filter(r => r.account?.email.toLowerCase() === wanted);
+    return byEmail.length ? byEmail :
+      rows.filter(r => r.name.toLowerCase() === wanted || r.account?.name.toLowerCase() === wanted);
   }
 
   // Never put a request body, card number, credentials or email in the log.
@@ -391,7 +408,7 @@ function createDomain({auth,db}) {
     const creating = op === 'create' || op === 'userCreate';
     // Every change is confirmed, account creation included (it can grant admin).
     // Only a new player profile is confirmed by its card scan instead.
-    if (op !== 'create') check(b.confirm === true, 'Confirmation required');
+    if (op !== 'create' || b.noCard === true) check(b.confirm === true, 'Confirmation required');
     let target;
     if (isProfile) {
       target = creating ? 'P-'+randomBytes(10).toString('hex').toUpperCase() : b.id;
@@ -467,7 +484,7 @@ function createDomain({auth,db}) {
     fail(400,'Unknown operation');
   }
 
-  return {access,run,audit,pruneAudit,registerDevice};
+  return {access,run,findPlayers,audit,pruneAudit,registerDevice};
 }
 
 module.exports = {createDomain,validUid,validEmail,validName,change};

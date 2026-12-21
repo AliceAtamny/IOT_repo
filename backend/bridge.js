@@ -7,6 +7,7 @@ function failure(e) {
   if (!(Number.isInteger(e?.status) && e.status>=400 && e.status<500)) return {error:'Service unavailable. Retry later'};
   const body={error:e.message,expired:e.status===401};
   if (e.reauth) body.reauth=true;
+  if (typeof e.code==='string') body.code=e.code;
   return body;
 }
 // Offline events the console may report after reconnecting (offline_mode.h).
@@ -115,7 +116,8 @@ function createBridge({security,domain,db}) {
         if (device!==d || d.serial!==serial) return logout(login.key);
         d.key=login.key;
         response=login.account;
-      } else response=await action(d.key,b,'touch');
+      } else if (b.op==='playerLogin') response=await security.playerLogin(b,'touch');
+      else response=await action(d.key,b,'touch');
     } catch(e) {
       // The touchscreen re-enters the password by signing in again.
       response=e?.reauth ? {error:'Sign in again to confirm this change',expired:true} : failure(e);
