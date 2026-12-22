@@ -77,9 +77,17 @@
     try { await db.ref('audit').push(row); } catch (e) { /* the change itself already happened */ }
   }
 
+  function signInError(e) {
+    const code = String(e && e.code || ''), text = code + ' ' + String(e && e.message || '');
+    if (/too-many-requests|TOO_MANY_ATTEMPTS/.test(text)) return 'Too many tries. Wait a few minutes, then try again.';
+    if (/network-request-failed/.test(text)) return 'No connection to Firebase. Check the internet.';
+    if (/user-disabled/.test(text)) return 'This account is disabled. Ask an administrator.';
+    if (/wrong-password|user-not-found|invalid-credential|INVALID_LOGIN_CREDENTIALS/i.test(text)) return 'Wrong password';
+    return 'Sign-in failed. Try again.' + (code ? ' (' + code + ')' : '');
+  }
   async function signIn(email, password) {
     try { await auth.signInWithEmailAndPassword(email, password); }
-    catch (e) { fail(401, 'Wrong password'); }
+    catch (e) { fail(401, signInError(e)); }
     const a = await account();
     await audit('login.ok', a.role, 'applied');
     return a;
