@@ -1,5 +1,7 @@
 // Landscape 320x240 console. Both entry gestures go through the same sign-in.
-// The screen requests actions from the trusted service over the device link.
+// The screen requests actions from the trusted service over the device link
+// (gateway build), or, in the default ESCAPE_CLOUD build, from cloud_panel.h:
+// admin sign-in checked with Firebase when online, physical setup when offline.
 // Credentials never enter the game state, player directory or Preferences.
 #ifndef WIFI_SETTINGS_UI_H
 #define WIFI_SETTINGS_UI_H
@@ -10,6 +12,10 @@
 #include "touch_xpt2046.h"
 #include "tft_keyboard.h"
 #include "secure_link.h"
+#include "player_store.h"
+#ifdef ESCAPE_CLOUD
+#include "player_password.h"
+#endif
 #include "wifi_manager.h"
 #include <ArduinoJson.h>
 #include <time.h>
@@ -67,6 +73,45 @@ class WifiSettingsUi {
     go(touch_->calibrated() ? afterCal_ : Screen::CALIBRATE);
   }
 
+#ifdef ESCAPE_CLOUD
+  /** ESCAPE_CLOUD, console offline, BOOT held 3 s (physical access): Wi-Fi settings
+   *  straight away, no sign-in possible or needed (cloud_panel.h). */
+  void openPhysical() {
+    active_ = true;
+    lastTouchMs_ = millis();
+    tft_->setRotation(landscape_);
+    panel::openPhysical();
+    signedIn_ = admin_ = true;                        // physical access, Wi-Fi only (cloud_panel.h)
+    afterCal_ = Screen::MENU;
+    go(touch_->calibrated() ? Screen::MENU : Screen::CALIBRATE);
+    Serial.println("[SETUP] Wi-Fi settings opened with the BOOT button (offline, physical access)");
+  }
+#endif
+
+  /** Player login with username and password (player_login.inc.h). */
+  void openPlayerLogin() {
+    active_ = playerMode_ = true;
+    lastTouchMs_ = millis();
+    playerUser_[0] = playerFound_[0] = 0;
+    tft_->setRotation(landscape_);
+    go(Screen::PLAYER_NAME);
+  }
+  bool playerLogin() const { return active_ && playerMode_; }
+  /** After loop() returned true: the profile ID of the player who logged in. */
+  bool takePlayer(char (&id)[23]) {
+    if (!playerFound_[0]) return false;
+    memcpy(id, playerFound_, sizeof(id));
+    playerFound_[0] = 0;
+    return true;
+  }
+  /** Touch calibration only, then back to the game screen. */
+  void openCalibration() {
+    active_ = closeAfterCal_ = true;
+    lastTouchMs_ = millis();
+    tft_->setRotation(landscape_);
+    go(Screen::CALIBRATE);
+  }
+
   /** While closed: true once the screen has been held for 3 s. Cheap (one read per 50 ms). */
   bool longPressed() {
     const uint32_t now = millis();
@@ -84,8 +129,13 @@ class WifiSettingsUi {
     if (!active_) return false;
     const uint32_t now = millis();
     if (gameRunning || now - lastTouchMs_ > WIFI_UI_IDLE_CLOSE_MS) { close(); return true; }
+#ifdef ESCAPE_CLOUD
+    if (playerMode_) playerPoll();
+    else
+#endif
     pollService(now);
     if (now - lastPoll_ >= 20) { lastPoll_ = now; pollTouch(); }
+    if (playerMode_ && screen_ == Screen::MESSAGE && millis() - messageAt_ >= 5000) closeRequested_ = true;
     if (closeRequested_) { close(); return true; }
     if (now - lastTick_ >= 500) { lastTick_ = now; tick(); }
     return false;
@@ -95,7 +145,8 @@ class WifiSettingsUi {
   enum class Screen : uint8_t {
     CALIBRATE, SIGN_IN, SECRET, WAIT, HOME, MESSAGE, CONFIRM,
     USERS, USER_LINKS, PROFILES, SESSION_LOG, EVENTS, TIMES, EDIT,
-    MENU, LIST, KEY_SSID, KEY_PASS, CONNECTING, RESULT, FORGET, HOTSPOT, QR
+    MENU, LIST, KEY_SSID, KEY_PASS, CONNECTING, RESULT, FORGET, HOTSPOT, QR,
+    PLAYER_NAME, PLAYER_PASS
   };
   enum Btn : uint8_t {
     B_NONE, B_SCAN, B_HIDDEN, B_HOTSPOT, B_QR, B_FORGET, B_EXIT, B_BACK,
@@ -132,12 +183,18 @@ class WifiSettingsUi {
   #include "admin_touch.inc.h"
   #include "player_touch.inc.h"
   #include "account_touch.inc.h"
+  #include "player_login.inc.h"
 
   void close() {
     clearSession();
+#ifdef ESCAPE_CLOUD
+    passwords::cancel();
+#endif
     down_ = false; downCnt_ = upCnt_ = 0; waitRelease_ = false;
     g().fillScreen(ui::BG);
     active_ = false; closeRequested_ = false; kb_.wipe();
+    playerMode_ = closeAfterCal_ = false;
+    playerUser_[0] = 0;
     tft_->setRotation(portrait_);
     Serial.println("[SETUP] settings closed");
   }
@@ -174,7 +231,8 @@ class WifiSettingsUi {
     paintBtn(b, false);
     if (btns_[b].enabled && btns_[b].r.contains(x, y)) onButton(btns_[b].id);
   }
-  bool isKeyboard() const { return screen_ == Screen::SIGN_IN || screen_ == Screen::SECRET || screen_ == Screen::EDIT || screen_ == Screen::KEY_SSID || screen_ == Screen::KEY_PASS; }
+  bool isKeyboard() const { return screen_ == Screen::SIGN_IN || screen_ == Screen::SECRET || screen_ == Screen::EDIT || screen_ == Screen::KEY_SSID || screen_ == Screen::KEY_PASS ||
+                                    screen_ == Screen::PLAYER_NAME || screen_ == Screen::PLAYER_PASS; }
 
   int findBtn(int16_t x, int16_t y) { for (int i = 0; i < nBtns_; i++) if (btns_[i].r.contains(x, y)) return i; return -1; }
   void addBtn(ui::Rect r, const char *label, uint8_t id, uint16_t accent = ui::CYAN, uint8_t size = 2, bool enabled = true) {
@@ -205,9 +263,18 @@ class WifiSettingsUi {
       case Screen::CALIBRATE: calStep_ = 0; drawCalibration(); break;
       case Screen::SIGN_IN:
         if (panel::online()) kb_.open(g(), "Sign in  /  Email", 254, false);
+#ifdef ESCAPE_CLOUD
+        else message("Offline", "Hold the BOOT button 3 s, then tap Wi-Fi setup.", true);
+#else
         else message("Offline", "Connect the console to sign in.", true);
+#endif
         break;
       case Screen::SECRET: kb_.open(g(), "Sign in  /  Password", 256, true, "", TftKeyboard::Mode::LOWER, false); break;
+      case Screen::PLAYER_NAME:
+        if (playerOnline()) kb_.open(g(), "Player login  /  Username", 64, false, playerUser_, TftKeyboard::Mode::LOWER, true, true);
+        else playerMessage("Console offline", "The password cannot be checked right now.", "Use your chip, or try again in a moment.");
+        break;
+      case Screen::PLAYER_PASS: kb_.open(g(), "Player login  /  Password", 256, true, "", TftKeyboard::Mode::LOWER, true, true); break;
       case Screen::HOME: drawHome(); break;
       case Screen::USERS: drawAccount(); break;
       case Screen::USER_LINKS: drawAssignments(); break;
@@ -237,6 +304,7 @@ class WifiSettingsUi {
 
   void keyboardResult(TftKeyboard::Result r) {
     if (r == TftKeyboard::Result::NONE) return;
+    if (screen_ == Screen::PLAYER_NAME || screen_ == Screen::PLAYER_PASS) { playerField(r); return; }
     if (screen_ == Screen::SIGN_IN || screen_ == Screen::SECRET || screen_ == Screen::EDIT) {
       fieldResult(r);
       return;
@@ -337,12 +405,18 @@ class WifiSettingsUi {
 
   void drawMenu() {
     header("Wi-Fi");
-    addBtn({156,3,94,22},"Home",B_HOME,ui::GREEN,1);
+#ifndef ESCAPE_CLOUD
+    addBtn({156,3,94,22},"Home",B_HOME,ui::GREEN,1);  // cloud build: other settings are on the website
+#endif
     addBtn({256, 3, 60, 22}, "Touch", B_CAL, ui::VIOLET, 1);
     const int16_t y0 = 120, h = 36, w = 154;
     addBtn({4, y0, w, h}, "Networks", B_SCAN);
     addBtn({162, y0, w, h}, "Hidden", B_HIDDEN);
+#ifdef ESCAPE_CLOUD
+    addBtn({4, (int16_t)(y0 + 40), w, h}, "Hotspot", B_HOTSPOT, ui::VIOLET, 2, !panel::physical);   // offline mode runs its own
+#else
     addBtn({4, (int16_t)(y0 + 40), w, h}, "Hotspot", B_HOTSPOT, ui::VIOLET);
+#endif
     addBtn({162, (int16_t)(y0 + 40), w, h}, "QR code", B_QR, ui::VIOLET);
     addBtn({4, (int16_t)(y0 + 80), w, h}, "Forget", B_FORGET, ui::CORAL);
     addBtn({162, (int16_t)(y0 + 80), w, h}, "Exit", B_EXIT, ui::GREEN);
@@ -476,13 +550,18 @@ class WifiSettingsUi {
     header("Open the dashboard");
     addBtn({4, 206, 312, 32}, "Back", B_BACK);
     drawButtons();
-    if (!wifi_ui_detail::drawQr(g(), 8, 34, 168, ADMIN_ORIGIN)) {
+#if defined(ESCAPE_CLOUD) && defined(SITE_URL)
+    const char *site = SITE_URL;                       // the website on Firebase Hosting
+#else
+    const char *site = ADMIN_ORIGIN;
+#endif
+    if (!wifi_ui_detail::drawQr(g(), 8, 34, 168, site)) {
       text(8, 40, "Open the dashboard:", 1, ui::MUTED);
     }
     text(186, 48, "Scan with a phone", 1, ui::MUTED);
     text(186, 80, "Secure dashboard", 1, ui::CYAN);
     g().setTextSize(1); g().setTextColor(ui::TEXT); g().setCursor(186, 102);
-    wifi_ui_detail::printSsid(g(), ADMIN_ORIGIN, 21);
+    wifi_ui_detail::printSsid(g(), site, 21);
   }
 
   /* ----- touch calibration: tap 3 crosses ----- */
@@ -502,7 +581,8 @@ class WifiSettingsUi {
       calStep_ = 0; drawCalibration(); text(40, 150, "Not accurate, again please", 1, ui::CORAL); return;
     }
     Serial.println("[SETUP] touch calibration saved");
-    go(afterCal_);
+    if (closeAfterCal_) closeRequested_ = true;
+    else go(afterCal_);
   }
 };
 

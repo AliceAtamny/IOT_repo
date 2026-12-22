@@ -14,18 +14,24 @@
   <header class="row">
     <div class="brand"><p class="eyebrow">IoT Escape Box</p><h1 id="title">Account &amp; settings</h1></div>
     <a class="back" id="dashboard" href="./" hidden>Mission Control →</a>
+    <button class="btn btn-ghost" id="switchAdmin" hidden>Switch to admin</button>
     <button class="btn btn-ghost" id="logout" hidden>Sign out</button>
   </header>
 
   <section id="lock" class="panel" aria-labelledby="loginTitle">
     <h2 id="loginTitle">Sign in</h2>
     <form id="login" method="post" hidden>
-      <label class="field">Email<input id="email" type="email" maxlength="63" autocomplete="username" required></label>
+      <label class="field" id="emailField">Email<input id="email" type="email" maxlength="63" autocomplete="username" required></label>
       <label class="field">Password<input id="password" type="password" autocomplete="current-password" required></label>
       <div class="row">
         <button class="btn btn-start">Sign in</button>
+        <button class="btn btn-ghost" type="button" id="adminLogin" hidden>Admin</button>
         <button class="btn btn-ghost" type="button" id="reset">Set or reset password</button>
       </div>
+      <p class="row" id="cloudForgot" hidden>
+        <button class="btn btn-ghost" type="button" id="forgotAdmin">Forgot admin password?</button>
+        <button class="btn btn-ghost" type="button" id="forgotFacilitator">Forgot facilitator password?</button>
+      </p>
       <p class="note">First visit? Enter your email and select Set or reset password.</p>
     </form>
     <p class="msg" id="loginMsg" role="status">Checking your session…</p>
@@ -48,15 +54,16 @@
       <label class="field" id="profileLabel">Player<select id="profile"></select></label>
       <div class="columns">
         <label class="field">Name<input type="text" id="profileName" autocomplete="off" maxlength="18"></label>
-        <label class="field">Difficulty
-          <select id="difficulty"><option value="1">Standard</option>
-            <option value="2">Advanced</option><option value="3">Expert</option></select>
+        <label class="field">Default level
+          <select id="difficulty"><option value="1">1 · Easy (7×7)</option>
+            <option value="2">2 · Medium (9×9)</option><option value="3">3 · Hard (11×11)</option></select>
         </label>
       </div>
       <p class="note" id="cardState"></p>
       <div class="row" id="playerActions">
         <button class="btn btn-ghost" data-player="scan">Scan card</button>
         <button class="btn btn-start" data-player="save">Confirm</button>
+        <button class="btn btn-ghost" data-player="nocard" hidden>Create without card</button>
         <button class="btn btn-ghost" data-player="cancel">Cancel scan</button>
         <button class="btn btn-ghost" data-player="revoke">Revoke card</button>
         <button class="btn btn-ghost" data-player="toggle">Deactivate</button>
@@ -135,15 +142,23 @@
 
     <section class="panel" id="game" aria-labelledby="gameTitle" hidden>
       <h2 id="gameTitle">Game settings</h2>
-      <p class="note">Use 30–3600 seconds per difficulty. Changes apply to new games after the console syncs.</p>
+      <p class="note">Game time of each level, in seconds (30–3600; defaults 600 / 480 / 360). The facilitator picks the level on the dashboard before each game. Changes apply to new games after the console syncs.</p>
       <form id="timers">
         <div class="columns">
-          <label class="field">Standard<input id="standard" type="number" min="30" max="3600" required></label>
-          <label class="field">Advanced<input id="advanced" type="number" min="30" max="3600" required></label>
-          <label class="field">Expert<input id="expert" type="number" min="30" max="3600" required></label>
+          <label class="field">Level 1 · Easy (7×7)<input id="standard" type="number" min="30" max="3600" required></label>
+          <label class="field">Level 2 · Medium (9×9)<input id="advanced" type="number" min="30" max="3600" required></label>
+          <label class="field">Level 3 · Hard (11×11)<input id="expert" type="number" min="30" max="3600" required></label>
         </div>
         <button class="btn btn-start">Save time limits</button>
       </form>
+      <div id="cloudAccounts" hidden>
+        <h3>Passwords</h3>
+        <p class="note">Sends a link to set a new password to the account's email address.</p>
+        <div class="row">
+          <button class="btn btn-ghost" type="button" id="resetFacilitator">Facilitator password link</button>
+          <button class="btn btn-ghost" type="button" id="resetAdmin">Admin password link</button>
+        </div>
+      </div>
     </section>
 
     <section class="panel" id="wifi" aria-labelledby="wifiTitle" hidden>
@@ -184,12 +199,34 @@
     </section>
 
     <section class="panel" id="audit" aria-labelledby="auditTitle" hidden>
-      <h2 id="auditTitle">Recent administrative actions</h2>
+      <h2 id="auditTitle">Audit log</h2>
+      <p class="note">Sign-ins, administrative changes, game commands and offline-mode events, newest first. Kept for 180 days.</p>
       <ol id="entries" class="records"></ol>
+      <button class="btn btn-ghost" type="button" id="olderAudit" hidden>Older entries</button>
     </section>
     <button class="btn btn-ghost" id="refresh">Refresh</button>
   </div>
 </main>
+<dialog id="reauthDialog" aria-labelledby="reauthTitle">
+  <form method="dialog" id="reauthForm">
+    <h2 id="reauthTitle">Confirm with your password</h2>
+    <p class="note">This change needs your password again.</p>
+    <label class="field">Password<input id="reauthPassword" type="password" autocomplete="current-password" required></label>
+    <div class="row">
+      <button class="btn btn-start" value="ok">Confirm</button>
+      <button class="btn btn-ghost" value="cancel" formnovalidate>Cancel</button>
+    </div>
+  </form>
+</dialog>
+<!-- Firebase Hosting only: the SDK and this project's settings come from the
+     site itself (/__/firebase/...). Elsewhere these files do not exist and the
+     page works without them. -->
+<script src="/__/firebase/8.10.1/firebase-app.js"></script>
+<script src="/__/firebase/8.10.1/firebase-auth.js"></script>
+<script src="/__/firebase/8.10.1/firebase-database.js"></script>
+<script src="/__/firebase/init.js"></script>
+<script src="site_config.js"></script>
+<script src="cloud.js"></script>
 <script src="settings.js"></script>
 </body>
 </html>

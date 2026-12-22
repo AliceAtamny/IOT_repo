@@ -1,0 +1,92 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "access": {
+      ".read": false,
+      ".write": false
+    },
+    "devices": {
+      ".read": false,
+      ".write": false
+    },
+    "audit": {
+      ".read": false,
+      ".write": false,
+      ".indexOn": [
+        "at"
+      ]
+    },
+    "sessionTombstones": {
+      ".read": false,
+      ".write": false
+    },
+    "unit_tests": {
+      "$uid": {
+        ".read": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists() && auth.uid === $uid",
+        ".write": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists() && auth.uid === $uid"
+      }
+    },
+    "gameSettings": {
+      ".read": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists()",
+      ".write": false
+    },
+    "playerDirectory": {
+      ".read": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists()",
+      ".write": false
+    },
+    "sessions": {
+      "$sessionId": {
+        ".read": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists() && (($sessionId.matches(/^S-[0-9A-F]{8}-[0-9]{6}$/) && ((root.child('devices').child(auth.uid).child('prefix').isString() && $sessionId.beginsWith(root.child('devices').child(auth.uid).child('prefix').val())) || (root.child('devices').child(auth.uid).child('previousPrefix').isString() && $sessionId.beginsWith(root.child('devices').child(auth.uid).child('previousPrefix').val())))) || ($sessionId.matches(/^S-[0-9]{6}$/) && root.child('devices').child(auth.uid).child('legacy').val() === true))",
+        ".write": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists() && (($sessionId.matches(/^S-[0-9A-F]{8}-[0-9]{6}$/) && ((root.child('devices').child(auth.uid).child('prefix').isString() && $sessionId.beginsWith(root.child('devices').child(auth.uid).child('prefix').val())) || (root.child('devices').child(auth.uid).child('previousPrefix').isString() && $sessionId.beginsWith(root.child('devices').child(auth.uid).child('previousPrefix').val())))) || ($sessionId.matches(/^S-[0-9]{6}$/) && root.child('devices').child(auth.uid).child('legacy').val() === true)) && newData.exists() && !root.child('sessionTombstones').child($sessionId).exists() && (!data.exists() || newData.child('endedAt').val() === data.child('endedAt').val())",
+        ".validate": "newData.hasChildren(['sessionId','playerId','playerName','puzzle','mode','level','mazeSize','result','durationSec','moves','wallHits','pauses'])",
+        "sessionId": {
+          ".validate": "newData.val() === $sessionId && (!data.exists() || newData.val() === data.val())"
+        },
+        "playerId": {
+          ".validate": "newData.isString() && newData.val().matches(/^P-[A-F0-9]{20}$/) && (!data.exists() || newData.val() === data.val())"
+        },
+        "playerName": {
+          ".validate": "newData.isString() && newData.val().matches(/^[a-zA-Z0-9 ._'-]{1,18}$/) && newData.val().matches(/.*[a-zA-Z0-9].*/) && !newData.val().matches(/^ .*/) && !newData.val().matches(/.* $/) && (!data.exists() || newData.val() === data.val())"
+        },
+        "puzzle": {
+          ".validate": "newData.val() === 'maze' && (!data.exists() || newData.val() === data.val())"
+        },
+        "mode": {
+          ".validate": "newData.val() === 'movement' && (!data.exists() || newData.val() === data.val())"
+        },
+        "level": {
+          ".validate": "(newData.val() === 1 || newData.val() === 2 || newData.val() === 3) && (!data.exists() || newData.val() === data.val())"
+        },
+        "mazeSize": {
+          ".validate": "(newData.val() === 5 || newData.val() === 7 || newData.val() === 9 || newData.val() === 11) && (!data.exists() || newData.val() === data.val())"
+        },
+        "result": {
+          ".validate": "(newData.val() === 'SUCCESS' || newData.val() === 'TIMEOUT') && (!data.exists() || newData.val() === data.val())"
+        },
+        "durationSec": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 3600 && newData.val() % 1 === 0 && (!data.exists() || newData.val() === data.val())"
+        },
+        "moves": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 65535 && newData.val() % 1 === 0 && (!data.exists() || newData.val() === data.val())"
+        },
+        "wallHits": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 65535 && newData.val() % 1 === 0 && (!data.exists() || newData.val() === data.val())"
+        },
+        "pauses": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 65535 && newData.val() % 1 === 0 && (!data.exists() || newData.val() === data.val())"
+        },
+        "endedAt": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 9007199254740991 && newData.val() % 1 === 0 && (!data.exists() || newData.val() === data.val())"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "installOwners": {
+      ".read": false,
+      ".write": false
+    }
+  }
+}

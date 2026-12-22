@@ -60,7 +60,7 @@ class HandLinkSender {
   void printStatus(uint32_t nowMs) const;
 
  private:
-  struct Pending { HandMsgType type; HandDir dir; uint32_t createdMs; };
+  struct Pending { HandMsgType type; HandDir dir; uint32_t createdMs; int64_t createdUs; };
   static constexpr uint8_t kQueue = 8;
 
   void transmit(uint32_t nowMs);
@@ -81,6 +81,7 @@ class HandLinkSender {
   HandMsg msg_{};
   uint8_t maxRetries_ = 0;
   uint32_t txAtMs_ = 0;
+  int64_t txAtUs_ = 0;          // DEBUG_MODE: this attempt's esp_now_send() (esp_timer, µs)
 
   HandSnapshot snap_;
   uint32_t lastTxMs_ = 0, lastAckMs_ = 0, lastFailHopMs_ = 0, beginMs_ = 0;

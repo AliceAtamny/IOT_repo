@@ -91,9 +91,14 @@ def check_secrets():
         return
     vals = parse_secrets(f.read_text(encoding="utf-8", errors="replace"))
     ino = (ESP32 / "EscapeBoxConsole" / "EscapeBoxConsole.ino").read_text(encoding="utf-8", errors="replace")
-    gateway = re.search(r"^\s*#define\s+ESCAPE_GATEWAY\s+1", ino, re.M) is not None
-    say("ok", f"secrets_local.h found; EscapeBoxConsole is built in {'GATEWAY' if gateway else 'standalone'} mode")
-    need_console = ["FIREBASE_API_KEY", "FIREBASE_DATABASE_URL"] + (["ADMIN_HOST", "ADMIN_CA_PEM"] if gateway else [])
+    cloud = re.search(r"^\s*#define\s+ESCAPE_CLOUD\s+1", ino, re.M) is not None
+    gateway = cloud or re.search(r"^\s*#define\s+ESCAPE_GATEWAY\s+1", ino, re.M) is not None   # provisioned console
+    mode = "CLOUD (website on Firebase Hosting)" if cloud else "GATEWAY" if gateway else "standalone"
+    say("ok", f"secrets_local.h found; EscapeBoxConsole is built in {mode} mode")
+    if not gateway:
+        say("fail", "EscapeBoxConsole.ino is in no authenticated mode: the console would run an open dashboard with no sign-in",
+            "Keep '#define ESCAPE_CLOUD 1' at the top of ESP32/EscapeBoxConsole/EscapeBoxConsole.ino.")
+    need_console = ["FIREBASE_API_KEY", "FIREBASE_DATABASE_URL"] + (["ADMIN_HOST", "ADMIN_CA_PEM"] if gateway and not cloud else [])
     need_tests = ["WIFI_SSID", "WIFI_PASSWORD", "FIREBASE_USER_EMAIL", "FIREBASE_USER_PASSWORD"]
     for name in need_console:
         if name not in vals:
@@ -155,15 +160,7 @@ def check_generated():
             "Run: python3 tools/build_website.py   (Windows: py tools\\build_website.py)")
     else:
         say("ok", "website_data.h matches Website/")
-    stale = []
-    for folder in bw.DEFAULT_SKETCHES:
-        sketch = ROOT / folder
-        if not sketch.is_dir():
-            continue
-        for name in bw.MODULE_FILES:
-            src, dst = ESP32 / name, sketch / name
-            if src.exists() and (not dst.exists() or dst.read_bytes() != src.read_bytes()):
-                stale.append(f"{folder}/{name}")
+    stale = bw.stale_copies()
     if stale:
         say("fail", f"{len(stale)} header copies in sketch folders are missing or OLD, e.g. {stale[0]}",
             "Arduino compiles the copies, not ESP32/*.h. Run: python3 tools/build_website.py  (after every git pull).")

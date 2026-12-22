@@ -72,8 +72,34 @@
     <div class="session"><span class="meta-label">Session</span><span class="mono" id="sessionId">—</span></div>
     <span class="sim-badge" id="simBadge">Simulation mode</span>
     <a class="settings-link" href="settings.html">Account &amp; settings</a>
+    <button class="settings-link history-btn" id="historyBtn" type="button" aria-expanded="false" aria-controls="historyPanel">Game history</button>
+    <button class="settings-link" id="offlineWifiBtn" type="button" hidden>Console Wi-Fi</button>
   </div>
 </header>
+
+<!-- ===== An unregistered chip was tapped on the console: add its player (facilitator or admin) ===== -->
+<p class="sr-only" id="newChipLive" role="status"></p>
+<section class="panel new-chip" id="newChip" aria-labelledby="h-newchip" hidden>
+  <h2 class="ph" id="h-newchip">New chip scanned</h2>
+  <p id="newChipText">This chip has no player yet. Enter a name and a password to add one.</p>
+  <form id="newChipForm" novalidate>
+    <label class="new-chip-name">Player name
+      <input id="newChipName" type="text" maxlength="18" autocomplete="off" autocapitalize="words" spellcheck="false" required aria-describedby="newChipMsg"></label>
+    <label class="new-chip-pass">Password
+      <span class="pass-box"><input id="newChipPass" type="password" minlength="4" maxlength="32" autocomplete="new-password" required aria-describedby="newChipPassHelp newChipMsg">
+        <button class="pass-show" id="newChipShow" type="button" aria-pressed="false" aria-label="Show password">Show</button></span></label>
+    <label>Difficulty
+      <select id="newChipLevel">
+        <option value="1">Easy</option>
+        <option value="2">Medium</option>
+        <option value="3">Hard</option>
+      </select></label>
+    <button class="btn btn-start" id="newChipAdd" type="submit">Add player</button>
+    <button class="btn btn-ghost" id="newChipClose" type="button">Not now</button>
+  </form>
+  <p class="new-chip-help" id="newChipPassHelp">At least 4 characters. The player can then log in on the console with the chip, or with this name and password.</p>
+  <p class="new-chip-msg" id="newChipMsg" role="status"></p>
+</section>
 
 <!-- ===== Dashboard ===== -->
 <main id="main" class="dash" tabindex="-1">
@@ -86,12 +112,12 @@
         <div class="avatar" id="playerAvatar" aria-hidden="true">?</div>
         <div class="player-id">
           <p class="player-name" id="playerName">No player yet</p>
-          <p class="player-card mono" id="playerCard">Waiting for an RFID card</p>
+          <p class="player-card mono" id="playerCard">Waiting for a login</p>
         </div>
       </div>
       <p class="chip" id="playerStatus" data-tone="wait">
         <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h4M7 14h6"/><path d="M16 9.5a3 3 0 0 1 0 5"/></svg>
-        <span id="playerStatusText">Ask the player to hold their card near the console</span>
+        <span id="playerStatusText">Ask the player to log in on the console: chip or password</span>
       </p>
     </section>
 
@@ -217,12 +243,20 @@
       <div class="timer" id="timer" data-tone="idle">
         <p class="timer-digits mono" id="timerDigits">05:00</p>
         <p class="timer-note" id="timerNote">Waiting for the console</p>
-        <div class="bar" id="timerBar" role="progressbar" aria-label="Time left" aria-valuemin="0" aria-valuemax="300" aria-valuenow="300"><div class="bar-fill" id="timerFill"></div></div>
+        <div class="bar" id="timerBar" role="progressbar" aria-label="Time left" aria-valuemin="0" aria-valuemax="600" aria-valuenow="600"><div class="bar-fill" id="timerFill"></div></div>
+        <button class="btn btn-ghost btn-time" id="btnTime" type="button" aria-haspopup="dialog" title="Only before a game starts" disabled>Change time</button>
       </div>
     </section>
 
     <section class="panel p-controls" aria-labelledby="h-ctrl">
       <h2 class="ph" id="h-ctrl">Controls</h2>
+      <p class="levels-title" id="levelTitle">Difficulty</p>
+      <div class="levels" id="levelPicker" role="group" aria-labelledby="levelTitle" aria-describedby="levelNote">
+        <button class="level" type="button" data-level="1" aria-pressed="false" disabled><b>Easy</b><span>Level 1 · 7×7</span></button>
+        <button class="level" type="button" data-level="2" aria-pressed="false" disabled><b>Medium</b><span>Level 2 · 9×9</span></button>
+        <button class="level" type="button" data-level="3" aria-pressed="false" disabled><b>Hard</b><span>Level 3 · 11×11</span></button>
+      </div>
+      <p class="hint level-note" id="levelNote">Difficulty appears when the console is connected.</p>
       <div class="controls">
         <button class="btn btn-start" id="btnStart" type="button" disabled>
           <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>Start</button>
@@ -248,6 +282,16 @@
   </div>
 </main>
 
+<!-- ===== Game history: the last 5 results, only after a click on "Game history" ===== -->
+<aside class="panel history-panel" id="historyPanel" aria-labelledby="h-recent" tabindex="-1" hidden>
+  <div class="history-head">
+    <h2 class="ph" id="h-recent">Last 5 games</h2>
+    <button class="history-close" id="historyClose" type="button" aria-label="Close game history">✕</button>
+  </div>
+  <p class="history-status muted small" id="recentStatus" role="status"></p>
+  <ol class="recent-list" id="recentList" aria-label="Finished games, newest first"></ol>
+</aside>
+
 <!-- ===== Simulation panel: stands in for the hardware (removed when CONFIG.SIMULATION is false) ===== -->
 <section class="panel sim" id="simPanel" aria-labelledby="h-sim" hidden>
   <div class="sim-head">
@@ -259,7 +303,7 @@
       <legend>RFID reader (PN532)</legend>
       <button class="btn btn-ghost btn-sim" type="button" data-card="04A1B2C3">Scan Dana's card</button>
       <button class="btn btn-ghost btn-sim" type="button" data-card="04D5E6F7">Scan Noam's card</button>
-      <button class="btn btn-ghost btn-sim" type="button" data-card="04FFEE01">Scan an unknown card</button>
+      <button class="btn btn-ghost btn-sim" type="button" data-card="04FFEE01">Scan an unregistered chip</button>
     </fieldset>
     <fieldset class="sim-box">
       <legend>Hand module</legend>
@@ -280,6 +324,12 @@
       <label class="switch">Internet / Firebase<input type="checkbox" id="simNet" checked></label>
     </fieldset>
     <fieldset class="sim-box">
+      <legend>Password login (touchscreen)</legend>
+      <label>Username <input id="simUser" type="text" autocomplete="off"></label>
+      <label>Password <input id="simPass" type="password" autocomplete="off"></label>
+      <button class="btn btn-ghost btn-sim" type="button" id="simLogin">Log in with password</button>
+    </fieldset>
+    <fieldset class="sim-box">
       <legend>Scenarios</legend>
       <button class="btn btn-ghost btn-sim" type="button" id="simLast10">Jump to the last 10 seconds</button>
       <p class="sim-info mono" id="simInfo" aria-live="polite"></p>
@@ -295,6 +345,39 @@
     <div class="modal-actions">
       <button class="btn btn-ghost" value="cancel" autofocus>Keep playing</button>
       <button class="btn btn-danger" value="reset">Yes, reset</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ===== Time limit of the next game (opened with "Change time" under the timer) ===== -->
+<dialog class="modal-dialog time-dialog" id="timeDialog" aria-labelledby="timeTitle">
+  <form method="dialog" class="modal" id="timeForm" novalidate>
+    <button class="modal-close" id="timeClose" type="button" aria-label="Close without changing the time">✕</button>
+    <h2 id="timeTitle">Change the game time</h2>
+    <p>Time now: <b class="mono" id="timeNow">05:00</b>. A new time counts for the next game only.</p>
+    <div class="time-fields">
+      <label>Minutes <input class="mono" id="timeMin" type="number" min="0" max="60" step="1" inputmode="numeric" autocomplete="off" aria-describedby="timeMsg"></label>
+      <span class="mono" aria-hidden="true">:</span>
+      <label>Seconds <input class="mono" id="timeSec" type="number" min="0" max="59" step="1" inputmode="numeric" autocomplete="off" aria-describedby="timeMsg"></label>
+    </div>
+    <p class="time-msg" id="timeMsg" role="status"></p>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="timeCancel" type="button">Cancel</button>
+      <button class="btn btn-start" id="timeConfirm" type="submit">Confirm</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ===== Offline mode only: move the console to another Wi-Fi network ===== -->
+<dialog class="modal-dialog" id="offlineWifiDialog" aria-labelledby="offlineWifiTitle">
+  <form method="dialog" class="modal" id="offlineWifiForm">
+    <h2 id="offlineWifiTitle">Console Wi-Fi</h2>
+    <p>The console tries the new network and keeps the old one if it fails. Only between games.</p>
+    <label>Network name <input id="offlineSsid" maxlength="32" autocomplete="off" required></label>
+    <label>Password <input id="offlinePass" type="password" minlength="8" maxlength="63" autocomplete="off"></label>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" value="cancel" formnovalidate>Cancel</button>
+      <button class="btn btn-danger" value="connect">Switch network</button>
     </div>
   </form>
 </dialog>
@@ -347,6 +430,15 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<!-- Firebase Hosting only: the SDK and this project's settings come from the
+     site itself (/__/firebase/...). Elsewhere these files do not exist and the
+     page works without them. -->
+<script src="/__/firebase/8.10.1/firebase-app.js"></script>
+<script src="/__/firebase/8.10.1/firebase-auth.js"></script>
+<script src="/__/firebase/8.10.1/firebase-database.js"></script>
+<script src="/__/firebase/init.js"></script>
+<script src="site_config.js"></script>
+<script src="cloud.js"></script>
 <script src="script.js"></script>
 </body>
 </html>

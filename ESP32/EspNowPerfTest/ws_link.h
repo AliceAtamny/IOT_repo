@@ -47,7 +47,8 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
-#ifndef ESCAPE_GATEWAY
+#include "maze.h"                // difficulty levels and the random maze
+#if !defined(ESCAPE_GATEWAY) && !defined(ESCAPE_CLOUD)
 #include <ESPAsyncWebServer.h>
 #include "web_server.h"
 #endif
@@ -104,11 +105,13 @@ struct ConsoleState {
   char playerId[24] = "";        // permanent player ID, "" = null
   char playerName[24] = "";      // "" = null
   char sessionId[SESSION_ID_SIZE] = "";   // "S-3FA9C21B-000124" (or old "S-000124"), "" = null
-  uint16_t timeLeft = 300;
-  uint16_t timeLimit = 300;
-  uint8_t mazeSize = 5;
+  uint16_t timeLeft = 600;
+  uint16_t timeLimit = 600;
+  uint8_t level = 1;             // difficulty 1..3 (maze.h)
+  uint8_t mazeSize = 7;
+  char maze[maze::CODE_SIZE] = "";   // maze::encode(): one hex digit of walls per cell
   uint8_t robotX = 0, robotY = 0;
-  uint8_t goalX = 4, goalY = 4;
+  uint8_t goalX = 6, goalY = 6;
   uint16_t moves = 0;
   uint16_t wallHits = 0;
   Tilt tilt = Tilt::NONE;
@@ -120,13 +123,17 @@ struct ConsoleState {
 
 /* ---------- Commands (protocol §2) ---------- */
 
-enum class WsCmd : uint8_t { START, PAUSE, RESUME, RESET };
+enum class WsCmd : uint8_t { START, PAUSE, RESUME, RESET, LEVEL, SET_TIME };
+#define WS_TIME_MIN_S 30       // SET_TIME: shortest and longest game
+#define WS_TIME_MAX_S 3600
 
 struct WsCommand {
   uint32_t clientId;   // which browser sent it (the ack goes back to it)
   int32_t id;          // the website's counter, echoed in the ack
   WsCmd cmd;
+  uint8_t level = 0;   // LEVEL only: the difficulty asked for (1..3)
   int64_t rxUs = 0;    // DEBUG_MODE only: when the frame arrived (console clock, µs); never sent
+  uint16_t seconds = 0;   // SET_TIME only: time limit of the next game
 };
 
 inline const char *wsCmdName(WsCmd c) {
@@ -135,6 +142,8 @@ inline const char *wsCmdName(WsCmd c) {
     case WsCmd::PAUSE: return "PAUSE";
     case WsCmd::RESUME: return "RESUME";
     case WsCmd::RESET: return "RESET";
+    case WsCmd::LEVEL: return "LEVEL";
+    case WsCmd::SET_TIME: return "SET_TIME";
   }
   return "";
 }
@@ -142,6 +151,7 @@ inline const char *wsCmdName(WsCmd c) {
 /* Reasons for a refused command (pass to wsSendAck). */
 #define WS_INVALID_STATE "INVALID_STATE"
 #define WS_NO_PLAYER "NO_PLAYER"
+#define WS_INVALID_TIME "INVALID_TIME"
 
 /* ---------- internals (not for direct use) ---------- */
 namespace ws_link_detail {
@@ -151,6 +161,8 @@ inline bool parseCmd(const char *s, WsCmd &out) {
   if (!strcmp(s, "PAUSE")) { out = WsCmd::PAUSE; return true; }
   if (!strcmp(s, "RESUME")) { out = WsCmd::RESUME; return true; }
   if (!strcmp(s, "RESET")) { out = WsCmd::RESET; return true; }
+  if (!strcmp(s, "LEVEL")) { out = WsCmd::LEVEL; return true; }
+  if (!strcmp(s, "SET_TIME")) { out = WsCmd::SET_TIME; return true; }
   return false;
 }
 
@@ -164,7 +176,9 @@ inline void fillState(JsonDocument &doc, const ConsoleState &s) {
   if (s.sessionId[0]) doc["sessionId"] = (const char *)s.sessionId; else doc["sessionId"] = nullptr;
   doc["timeLeft"] = s.timeLeft;
   doc["timeLimit"] = s.timeLimit;
+  doc["level"] = s.level;
   doc["mazeSize"] = s.mazeSize;
+  doc["maze"] = (const char *)s.maze;
   doc["robotX"] = s.robotX;
   doc["robotY"] = s.robotY;
   doc["goalX"] = s.goalX;
@@ -183,8 +197,10 @@ inline void fillState(JsonDocument &doc, const ConsoleState &s) {
 
 } // namespace ws_link_detail
 
-#ifdef ESCAPE_GATEWAY
-#include "gateway_commands.h"
+#if defined(ESCAPE_CLOUD)
+#include "cloud_commands.h"      // website on Firebase Hosting: commands through the database
+#elif defined(ESCAPE_GATEWAY)
+#include "gateway_commands.h"    // website through the laptop gateway
 #else
 // Standalone protocol test sketches only, never started by EscapeBoxConsole.
 namespace ws_link_detail {
@@ -195,6 +211,7 @@ struct Inbox {              // copied by value through the FreeRTOS queue
   uint32_t clientId;
   int32_t id;
   WsCmd cmd;
+  uint8_t level;
   char cmdText[16];         // for UNKNOWN_COMMAND: the text that was sent
   int64_t rxUs;             // DEBUG_MODE: arrival time on the AsyncTCP task (0 when off)
 };
@@ -231,6 +248,7 @@ inline void onText(uint32_t clientId, const uint8_t *data, size_t len) {
   const char *cmd = doc["cmd"] | "";
   strlcpy(m.cmdText, cmd, sizeof(m.cmdText));
   m.kind = (!strcmp(type, "command") && parseCmd(cmd, m.cmd)) ? InKind::COMMAND : InKind::UNKNOWN_COMMAND;
+  m.level = doc["level"] | 0;
   push(m);
 }
 
@@ -276,7 +294,7 @@ inline void onEvent(AsyncWebSocket *, AsyncWebSocketClient *client, AwsEventType
 inline bool sendDoc(JsonDocument &doc, uint32_t clientId = 0) {
   AsyncWebSocket &ws = socket();
   if (ws.count() == 0) return false;
-  char buf[512];
+  static char buf[1024];                          // a state with an 11x11 maze is ~600 bytes
   const size_t n = serializeJson(doc, buf, sizeof(buf));
   if (n == 0 || n >= sizeof(buf)) {
     Serial.println("[WS] ERROR: message too long, not sent");
@@ -381,6 +399,7 @@ inline bool wsNextCommand(WsCommand &out, const ConsoleState &current) {
         out.clientId = m.clientId;
         out.id = m.id;
         out.cmd = m.cmd;
+        out.level = m.level;
         out.rxUs = m.rxUs;
         return true;
     }
@@ -416,5 +435,5 @@ inline void webSocketLoop(const ConsoleState &s) {
 /** Number of connected browsers (for Serial status lines). */
 inline size_t wsClientCount() { return ws_link_detail::state().started ? ws_link_detail::socket().count() : 0; }
 
-#endif  // ESCAPE_GATEWAY
+#endif  // ESCAPE_CLOUD / ESCAPE_GATEWAY
 #endif  // WS_LINK_H

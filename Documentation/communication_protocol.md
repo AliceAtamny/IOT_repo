@@ -6,7 +6,7 @@ The website team and the console team use this document as the shared contract, 
 
 **Changes from v1.0:**
 - PN532 RFID player identification is now part of the POC.
-- The maze is fixed, solvable, 5 × 5, with visible walls (Movement Only, level 1).
+- The maze is random, always solvable, with visible walls (Movement Only). Its size follows the level: 7 × 7, 9 × 9 or 11 × 11 (see `LEVEL`).
 - The only physical button is on the hand module. It sends `CONFIRM` over ESP-NOW.
 - The console hosts the website as well as the WebSocket.
 - New `state` fields: `playerId`, `playerName`, `firebaseConnected` and `resultSaved`.
@@ -40,12 +40,11 @@ The website team and the console team use this document as the shared contract, 
 - **Message format:** all messages are JSON text frames, encoded as UTF-8. Use ArduinoJson on the console and `JSON.parse` / `JSON.stringify` on the website.
 
 **POC scope (simplified from the full design in the User Stories):**
-- **Puzzle:** the maze puzzle only, in Movement Only mode at level 1.
-- **Maze:** one **fixed, solvable 5 × 5 maze**, hard-coded on the console. Walls are visible on the console display. The start is at (0,0) and the goal at (4,4).
+- **Puzzle:** the maze puzzle only, in Movement Only mode, at level 1, 2 or 3.
+- **Maze:** a **new random, always solvable maze**, generated on the console (`ESP32/maze.h`): 7 × 7, 9 × 9 or 11 × 11 by level. Walls are visible on the console display. The start is at (0,0) and the goal in the opposite corner (`goalX`, `goalY`).
 - **Players:** identified with the PN532. The [player directory](player_management.md) resolves cards to permanent IDs. Legacy examples with UID-based IDs describe the test sketches.
 - **Out of scope:**
-  - random maze generation
-  - calibration, hints and level changes
+  - calibration, hints and automatic level changes
   - assigning or cancelling cards
   - remote control through Firebase
 
@@ -55,13 +54,16 @@ The website team and the console team use this document as the shared contract, 
 
 | Command | Allowed in state | Description | Expected console behavior |
 |---|---|---|---|
-| `START` | `IDLE` **and** a player is identified (`playerId` is not `null`) | Start a new game for the identified player. | 1. Creates a new unique `sessionId` (see §8).<br>2. Loads the fixed maze, places the robot at (0,0) and sets the timer.<br>3. Moves to `RUNNING`.<br>4. Sends `ack`, then `state`. |
+| `START` | `IDLE` **and** a player is identified (`playerId` is not `null`) | Start a new game for the identified player. | 1. Creates a new unique `sessionId` (see §8).<br>2. Keeps the maze of the selected level (see `LEVEL`), places the robot at (0,0) and sets the timer.<br>3. Moves to `RUNNING`.<br>4. Sends `ack`, then `state`. |
 | `PAUSE` | `RUNNING` | The facilitator pauses the game. | Freezes the timer and ignores hand-module tilt for the maze. Moves to `PAUSED`. Sends `ack`, then `state`. |
 | `RESUME` | `PAUSED` | The facilitator allows the game to continue. | **Does not resume play directly.** Moves to `WAIT_READY`, and the display shows "Press the hand-module button when ready". The timer stays frozen. Play continues only after the player presses the **hand-module button**, which sends `CONFIRM` to the console over ESP-NOW (see §4). Sends `ack`, then `state`. |
-| `RESET` | any state | Return to idle. | 1. Stops the current game and clears the timer, the robot position and the identified player. Moves to `IDLE`.<br>2. A game stopped before `ENDED` is **not saved**.<br>3. A result that is already **waiting for upload stays queued** and is still uploaded (see §8).<br>4. Sends `ack`, then `state`. |
+| `LEVEL` | `IDLE` only | The facilitator picks the difficulty of the next game: `"level": 1` Easy (7×7 maze), `2` Medium (9×9), `3` Hard (11×11). Any admin or facilitator with the sessions permission, before a player is identified or after. | 1. Generates a new random, always solvable maze of that size (depth-first search, `ESP32/maze.h`).<br>2. Sets `timeLimit` to the level's game timer (admin `gameSettings`; defaults 600 / 480 / 360 s), unless a time was chosen with `SET_TIME`.<br>3. Sends `ack`, then `state` with `level`, `mazeSize` and `maze`. In any other state: `ack` with `INVALID_STATE`, so a running game never changes. A level outside 1–3: `INVALID_LEVEL`. |
+| `RESET` | any state | Return to idle. | 1. Stops the current game and clears the timer, the robot position and the identified player. Keeps the level and generates a new maze of it. Moves to `IDLE`.<br>2. A game stopped before `ENDED` is **not saved**.<br>3. A result that is already **waiting for upload stays queued** and is still uploaded (see §8).<br>4. Sends `ack`, then `state`. |
+| `SET_TIME` | `IDLE` | Optional: choose the time limit of the **next game**. Carries `seconds`, a whole number from 30 to 3600. | Sets `timeLimit` and `timeLeft`. The time stays when a player logs in or the level changes, for one game; `RESET` brings the usual time back. Between games any facilitator may send it, like `RESET`. Sends `ack`, then `state`. |
 
 When a command is not allowed, the console **changes nothing** and replies with an `ack` where `"ok": false`:
 - `INVALID_STATE` when the command does not fit the current state.
+- `INVALID_TIME` for `SET_TIME` with `seconds` missing or outside 30–3600.
 - `NO_PLAYER` for `START` while `IDLE` with no identified player.
 
 **Inputs from the console's own hardware (not website commands):**
@@ -84,12 +86,14 @@ The `state` message carries these fields (see §5 for the full message).
 | `playerName` | string or null | Name captured at identification | `null` when `playerId` is `null` | `"Dana"` |
 | `sessionId` | string or null | ID of the current game, or, in `IDLE`, of the last game that reached `ENDED`. Also used as the Firebase key. | `null` if no game has ended since boot | `"S-000124"` |
 | `timeLeft` | int (seconds) | Remaining game time. Frozen in `PAUSED` and `WAIT_READY`. | 0 … `timeLimit` | `173` |
-| `timeLimit` | int (seconds) | Total game time | profile preset of 300, 240 or 180 | `300` |
-| `mazeSize` | int | Maze width and height in cells | `5` | `5` |
-| `robotX` | int | Robot column (0 = left) | 0 … 4 | `2` |
-| `robotY` | int | Robot row (0 = top) | 0 … 4 | `1` |
-| `goalX` | int | Exit (reactor room) column | `4` (fixed) | `4` |
-| `goalY` | int | Exit row | `4` (fixed) | `4` |
+| `timeLimit` | int (seconds) | Total game time | usual time of the level (default 600, 480 or 360), or the time chosen with `SET_TIME` | `480` |
+| `level` | int | Difficulty of the current or next game | `1` Easy, `2` Medium, `3` Hard | `2` |
+| `mazeSize` | int | Maze width and height in cells | `7`, `9` or `11` (by level) | `9` |
+| `maze` | string | The console's maze: one hex digit per cell, row by row from the top-left; bits `1` wall up, `2` right, `4` down, `8` left | `mazeSize`² characters | `"9A3C…"` |
+| `robotX` | int | Robot column (0 = left) | 0 … `mazeSize`−1 | `2` |
+| `robotY` | int | Robot row (0 = top) | 0 … `mazeSize`−1 | `1` |
+| `goalX` | int | Exit (reactor room) column | `mazeSize`−1 | `8` |
+| `goalY` | int | Exit row | `mazeSize`−1 | `8` |
 | `moves` | int | Successful robot moves in the current game | ≥ 0 | `9` |
 | `wallHits` | int | Attempts to move into a wall in the current game | ≥ 0 | `3` |
 | `tilt` | string | Current direction read from the hand module | `NONE`, `UP`, `DOWN`, `LEFT`, `RIGHT` | `"LEFT"` |
@@ -110,7 +114,7 @@ The `state` message carries these fields (see §5 for the full message).
 |---|---|
 | `IDLE` | No game is running. A player is identified by scanning an RFID card. `START` is allowed only once a player is identified. |
 | `RUNNING` | The game is active. The timer runs and tilting the hand module moves the robot. |
-| `PAUSED` | The game is frozen by the facilitator. The timer is stopped and tilt is ignored. |
+| `PAUSED` | The game is frozen by the facilitator, or automatically because the hand module's ESP-NOW link was lost. The timer is stopped and tilt is ignored. |
 | `WAIT_READY` | The facilitator sent `RESUME`. The game stays frozen until the player presses the hand-module button (`CONFIRM`). |
 | `ENDED` | The robot reached the goal (`SUCCESS`) or the time ran out (`TIMEOUT`). The result is queued for upload to Firebase. |
 
@@ -137,13 +141,19 @@ The `state` message carries these fields (see §5 for the full message).
 | `RUNNING` | `PAUSE` command | `PAUSED` |
 | `PAUSED` | `RESUME` command | `WAIT_READY` |
 | `WAIT_READY` | `CONFIRM` from the hand-module button (ESP-NOW) | `RUNNING` |
-| `RUNNING` | Robot reaches (4,4) | `ENDED` (`result = SUCCESS`) |
+| `RUNNING` | Hand-module link lost (no message for 1 s) | `PAUSED` (automatic; events `HAND_DISCONNECTED`, `AUTO_PAUSED`) |
+| `PAUSED` (automatic) | Hand-module link back | `WAIT_READY` (event `HAND_CONNECTED`; the player confirms with a **new** button press) |
+| `RUNNING` | Robot reaches the reactor (`goalX`, `goalY`) | `ENDED` (`result = SUCCESS`) |
 | `RUNNING` | `timeLeft` reaches 0 | `ENDED` (`result = TIMEOUT`) |
 | any | `RESET` command | `IDLE` |
 
 A new game always starts from `IDLE`. After `ENDED`, the facilitator sends `RESET`, and the next player scans a card.
 
-If the hand module is disconnected during `WAIT_READY`, `CONFIRM` cannot arrive. The game stays in `WAIT_READY` until the link returns, or until the facilitator sends `RESET`.
+**Hand-module link lost** (`ESP32/hand_pause.h`, PC-tested):
+- During `RUNNING` the console pauses by itself: timer, robot and moves freeze, `pauses` counts it, and the website gets `HAND_DISCONNECTED`, `AUTO_PAUSED` and a `state` with `PAUSED` and `handConnected: false`. The TFT shows "HAND UNIT LOST".
+- When the link returns, an automatically paused game moves to `WAIT_READY` (the existing `RESUME` path). Play continues only after a **new** press of the hand-module button. A press made before the link came back (a radio resend, or one queued during the outage) is ignored; "before" is decided with the hand unit's own `bootId` and `uptimeMs`, so the two boards' clocks are never compared. Steps move the robot only in `RUNNING`, and duplicates are dropped by sequence number.
+- A pause the facilitator made is never resumed by the link coming back. The facilitator may still send `RESUME` (→ `WAIT_READY`) or `RESET` while the link is down.
+- During `WAIT_READY`, `CONFIRM` cannot arrive while the link is down: the game stays in `WAIT_READY` until the link returns and the player presses, or until `RESET`.
 
 ---
 
@@ -161,7 +171,8 @@ Every message is one JSON object with a **`type`** field. The other fields depen
 
 | Field | Type | Description |
 |---|---|---|
-| `cmd` | string | `START`, `PAUSE`, `RESUME` or `RESET` |
+| `cmd` | string | `START`, `PAUSE`, `RESUME`, `RESET`, `LEVEL` (with `level`) or `SET_TIME` (with `seconds`) |
+| `level` | int | `LEVEL` only: 1, 2 or 3 |
 | `id` | int | Increasing counter set by the website, so it can match each `ack` to its command |
 
 More examples:
@@ -170,6 +181,8 @@ More examples:
 { "type": "command", "cmd": "PAUSE",  "id": 2 }
 { "type": "command", "cmd": "RESUME", "id": 3 }
 { "type": "command", "cmd": "RESET",  "id": 4 }
+{ "type": "command", "cmd": "LEVEL",  "id": 5, "level": 2 }
+{ "type": "command", "cmd": "SET_TIME", "id": 6, "seconds": 420 }
 ```
 
 ### 5.2 Console → Website
@@ -189,7 +202,7 @@ More examples:
 | `id` | int | The `id` of the command being answered |
 | `cmd` | string | The command being answered |
 | `ok` | bool | `true` if the command was carried out |
-| `reason` | string | Present only when `ok` is `false`: `INVALID_STATE`, `NO_PLAYER`, `UNKNOWN_COMMAND` or `BAD_JSON` |
+| `reason` | string | Present only when `ok` is `false`: `INVALID_STATE`, `INVALID_LEVEL`, `INVALID_TIME`, `NO_PLAYER`, `UNKNOWN_COMMAND` or `BAD_JSON` |
 
 For `BAD_JSON` the console cannot read the `id` or `cmd`, so it sends `"id": -1` and `"cmd": ""`.
 
@@ -203,10 +216,12 @@ For `BAD_JSON` the console cannot read the `id` or `cmd`, so it sends `"id": -1`
   "playerName": "Dana",
   "sessionId": "S-000124",
   "timeLeft": 173,
-  "timeLimit": 300,
-  "mazeSize": 5,
+  "timeLimit": 480,
+  "level": 2,
+  "mazeSize": 9,
+  "maze": "<81 hex digits>",
   "robotX": 2, "robotY": 1,
-  "goalX": 4,  "goalY": 4,
+  "goalX": 8,  "goalY": 8,
   "moves": 9,
   "wallHits": 3,
   "tilt": "LEFT",
@@ -235,7 +250,8 @@ For `BAD_JSON` the console cannot read the `id` or `cmd`, so it sends `"id": -1`
 | `PLAYER_READY` | — | The hand-module button sent `CONFIRM` in `WAIT_READY`. The game is running again. |
 | `GOAL_REACHED` | — | The robot reached the exit. |
 | `TIME_UP` | — | The timer reached 0. |
-| `HAND_DISCONNECTED` / `HAND_CONNECTED` | — | The ESP-NOW link to the hand module was lost or restored. In the POC this is reported only; the game does not pause automatically. |
+| `HAND_DISCONNECTED` / `HAND_CONNECTED` | — | The ESP-NOW link to the hand module was lost (no message for 1 s) or restored. |
+| `AUTO_PAUSED` | — | Sent right after `HAND_DISCONNECTED` when a running game was paused because of it (§4). |
 | `RESULT_SAVED` | `sessionId` (string) | Firebase confirmed the write of that session's result. This is also sent for a result that was queued before a later `RESET` or `START`. |
 
 The `state` message always holds the full truth. An `event` only adds context, so the website must not rebuild the game state from events.
@@ -285,7 +301,7 @@ In this example the internet drops near the end of the game, to show that a resu
 | 5 | C → W | `{"type":"event","event":"PLAYER_IDENTIFIED"}`, then `state` with `"playerId":"P-1234567890ABCDEF1234","playerName":"Dana"` | Start is enabled |
 | 6 | W → C | `{"type":"command","cmd":"START","id":1}` | Facilitator clicks Start |
 | 7 | C → W | `{"type":"ack","id":1,"cmd":"START","ok":true}` | Counter becomes 124 and is saved to NVS first |
-| 8 | C → W | `state` with `"state":"RUNNING","sessionId":"S-000124","timeLeft":300,"robotX":0,"robotY":0` | Fixed maze, walls visible on the display |
+| 8 | C → W | `state` with `"state":"RUNNING","sessionId":"S-000124","timeLeft":300,"robotX":0,"robotY":0` | Maze of the selected level, walls visible on the display |
 | 9 | C → W | `state` every 500 ms, plus one on each move | Dana tilts the hand module; `robotX` and `robotY` change |
 | 10 | C → W | `{"type":"event","event":"WALL_HIT"}`, then `state` with `wallHits` + 1 | |
 | 11 | W → C | `{"type":"command","cmd":"PAUSE","id":2}` | Dana needs a break |
@@ -295,7 +311,7 @@ In this example the internet drops near the end of the game, to show that a resu
 | 15 | Hand module → Console | Dana presses the hand-module button, which sends `CONFIRM` over ESP-NOW | |
 | 16 | C → W | `{"type":"event","event":"PLAYER_READY"}`, then `state` with `"state":"RUNNING"` | Timer continues from 201 |
 | 17 | C → W | `state` with `"firebaseConnected":false` | The internet drops. The game carries on as normal. |
-| 18 | C → W | `{"type":"event","event":"GOAL_REACHED"}` | Robot at (4,4) |
+| 18 | C → W | `{"type":"event","event":"GOAL_REACHED"}` | Robot at (`goalX`, `goalY`) |
 | 19 | C → W | `state` with `"state":"ENDED","result":"SUCCESS","resultSaved":false` | The result for `S-000124` is queued. The upload cannot succeed yet. |
 | 20 | W → C | `{"type":"command","cmd":"RESET","id":4}` | Facilitator resets before the upload finishes |
 | 21 | C → W | `ack` ok, then `state` with `"state":"IDLE","playerId":null,"sessionId":"S-000124","result":"SUCCESS","resultSaved":false` | Player cleared. The queued result is **kept**. |
@@ -325,8 +341,8 @@ In this example the internet drops near the end of the game, to show that a resu
   "playerName": "Dana",
   "puzzle": "maze",
   "mode": "movement",
-  "level": 1,
-  "mazeSize": 5,
+  "level": 2,
+  "mazeSize": 9,
   "result": "SUCCESS",
   "durationSec": 142,
   "moves": 21,

@@ -66,6 +66,11 @@ for example `C:\IOT\IOT_repo` or `~/IOT/IOT_repo`.
 5. Remove conflicting old libraries if the checker reports them (me-no-dev
    AsyncTCP/ESPAsyncWebServer, Firebase-ESP-Client, Firebase-ESP32).
 6. Tools: Board **ESP32 Dev Module**, Partition Scheme **Minimal SPIFFS (1.9MB APP with OTA)**.
+7. Optional check that both firmwares compile (console in the cloud, debug and
+   gateway variants, hand unit normal and debug), with the arduino-cli inside
+   Arduino IDE 2 and the libraries installed above: `bash tools/compile_firmware.sh`
+   (log in `build/compile_log.txt`; uploads nothing). `python3 tools/build_website.py --check`
+   also reports any header a sketch includes but does not have.
 
 ## 4. Project files that git does not copy
 
@@ -80,7 +85,10 @@ for example `C:\IOT\IOT_repo` or `~/IOT/IOT_repo`.
 2. **Generated headers.** They are committed, so a fresh clone compiles. After editing anything in `ESP32/` (before committing), run:
    `python3 tools/build_website.py` (Windows: `py tools\build_website.py`).
    Arduino compiles the copies in the sketch folder, not `ESP32/*.h`.
-3. Open `ESP32/EscapeBoxConsole/EscapeBoxConsole.ino`, Verify, Upload.
+3. Open `ESP32/EscapeBoxConsole/EscapeBoxConsole.ino`, Verify, Upload. The Serial
+   Monitor's first line shows the commit it was built from.
+4. Once per clone, turn on the pre-commit check (stale copies, secrets files):
+   `git config core.hooksPath tools/git-hooks`
 
 ## 5. Console identity (each board, once)
 
@@ -153,6 +161,9 @@ node --test tools/test_website.js      # dashboard tests (from the repository ro
 |---|---|---|
 | `USB setup required` on the screen | board not provisioned | Section 5 |
 | `Permission denied` in Serial / dashboard | `devices/<uid>` missing or `active` not `true`, or rules not published | Section 5 step 3; publish `Documentation/firebase_rules.json` |
+| Results stay queued with `Permission denied` | the console has not connected to the gateway yet, so its session-ID prefix is not registered | Start the gateway; results upload after the console connects ([admin_management.md](admin_management.md) §6) |
+| Console never connects; audit shows `device.install_conflict` | flash erased or board swapped, and its install ID is registered to another device | [admin_management.md](admin_management.md) §6 |
+| Changes ask for your password again | step-up: sensitive admin changes need a password from the last 5 minutes | Enter it in the dialog |
 | `INVALID_LOGIN_CREDENTIALS` / `auth/invalid-credential` | wrong device email/password, or account from another Firebase project | Provision again with the right account |
 | `API key not valid` | `FIREBASE_API_KEY` from another project | Copy the Web API key of this project |
 | `Could not load the default credentials` | no `GOOGLE_APPLICATION_CREDENTIALS` and no gcloud login | Section 6 step 3 |
@@ -166,7 +177,10 @@ node --test tools/test_website.js      # dashboard tests (from the repository ro
 ## Security notes
 
 - Never commit or send `secrets_local.h`, `backend/.env`, service-account keys or
-  `.pem` private keys. `.gitignore` blocks them; `check_setup.py` never prints them.
+  `.pem` private keys. `.gitignore` lists them (every sketch-folder copy too), the
+  pre-commit hook refuses them, and `check_setup.py` never prints them.
+- `EscapeBoxConsole` must stay in gateway mode (`#define ESCAPE_GATEWAY 1`). The
+  sketch stops with `#error` otherwise, and `check_setup.py` reports it.
 - Do not loosen `firebase_rules.json` to make a new computer work: register the
   device instead. If a key was shared by mistake, delete it in the Firebase
   console and create a new one.

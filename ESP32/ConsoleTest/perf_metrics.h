@@ -27,6 +27,13 @@
  *   (the report says how many it used). With fewer than 20 samples the P95 is
  *   printed but marked "(few)": it is just one of the highest values.
  *
+ * PACKET LOSS is a count, not a time: perfLossLine() prints it next to the
+ *   report (received, lost, loss %) and as a "PERFLOSS," CSV line.
+ *
+ * CSV: every report ends with "PERFCSV,metric,n,avg_ms,min_ms,max_ms,p95_ms"
+ *   and "PERFLOSS,name,received,lost,loss_pct" lines. Copy them from the Serial
+ *   Monitor (or: arduino-cli monitor ... | grep -E "^PERF(CSV|LOSS)," > perf.csv).
+ *
  * SERIAL KEYS (EscapeBoxConsole.ino):  p = print the report,  x = reset all
  * ===================================================================== */
 #ifndef PERF_METRICS_H
@@ -72,10 +79,20 @@ enum PerfId : uint8_t {
   PERF_WIFI_RECONNECT,          // WiFi disconnected -> got an IP again (outage length)
   // console: main loop
   PERF_LOOP_ITERATION,          // one pass of loop() (how long inputs can wait)
+  // console: display (TFT, SPI)
+  PERF_INPUT_ESPNOW_TO_TFT,     // ESP-NOW packet received (callback) -> robot redrawn on the TFT
+  PERF_TFT_FULL_REDRAW,         // drawScreen(): a whole new screen
+  PERF_TFT_MOVE_REDRAW,         // a robot move: two maze cells redrawn
+  // console: hand unit link and cloud transport
+  PERF_HAND_RECONNECT,          // hand link declared lost -> first message back (add the 1 s detection timeout for the full outage)
+  PERF_CLOUD_CMD_TO_ACK_SAVED,  // cloud command read from /console/inbox -> its ack confirmed written to RTDB
+  PERF_CLOUD_INPUT_TO_STATE_SAVED, // hand/serial input changed the game -> that state confirmed written to RTDB
   // ESP-NOW (espnow_perf.h, measured on the board that sends the ping)
   PERF_ESPNOW_RTT,              // ping sent -> pong received, same board's clock
   PERF_ESPNOW_SEND_TO_MAC,      // esp_now_send() -> send callback (MAC-layer delivery report)
   PERF_HAND_DETECT_TO_SEND,     // hand module: tilt decided from the IMU -> packet handed to esp_now_send()
+  PERF_HAND_EVENT_TO_ACK,       // hand module: step/press queued -> console's radio confirmed it (incl. resends)
+  PERF_HAND_TX_TO_ACK,          // hand module: one esp_now_send() -> send callback with success (one radio attempt)
   PERF_COUNT_
 };
 
@@ -88,7 +105,9 @@ inline const char *perfName(uint8_t id) {
     "fb.clock_sync", "fb.sign_in", "fb.reconnect_outage",
     "wifi.first_connect", "wifi.reconnect_outage",
     "loop.iteration",
-    "espnow.rtt", "espnow.send->mac_report", "hand.detect->send",
+    "input.espnow_rx->tft_drawn", "tft.full_redraw", "tft.move_redraw",
+    "hand.link_lost->back", "cloud.cmd_rx->ack_saved", "cloud.input->state_saved",
+    "espnow.rtt", "espnow.send->mac_report", "hand.detect->send", "hand.event->acked", "hand.tx->acked",
   };
   return id < PERF_COUNT_ ? NAMES[id] : "?";
 }
@@ -223,6 +242,18 @@ inline void perfLoop() {
 #endif
 }
 
+/** Packet loss next to the report: "received" arrived, "lost" never did. */
+inline void perfLossLine(const char *name, uint32_t received, uint32_t lost) {
+  const uint32_t total = received + lost;
+  const double pct = total ? 100.0 * lost / total : 0.0;
+  Serial.printf("[PERF] loss %-28s received %lu, lost %lu (%.2f%%)\n", name, (unsigned long)received, (unsigned long)lost, pct);
+  Serial.printf("PERFLOSS,%s,%lu,%lu,%.3f\n", name, (unsigned long)received, (unsigned long)lost, pct);
+}
+
+// lwIP (ESP32 core, lwip/def.h) defines empty PERF_START / PERF_STOP for its own
+// C sources, which are already compiled: ours replace them in the sketch only.
+#undef PERF_START
+#undef PERF_STOP
 #define PERF_NOW() perfNowUs()
 #define PERF_RECORD_SINCE(id, t0) perfRecordSince((id), (t0))
 #define PERF_START(id) perfStart(id)
@@ -232,6 +263,8 @@ inline void perfLoop() {
 
 #else  // DEBUG_MODE == 0: everything disappears
 
+#undef PERF_START                 // see above (lwIP's empty versions)
+#undef PERF_STOP
 #define PERF_NOW() ((int64_t)0)
 #define PERF_RECORD_SINCE(id, t0) do { } while (0)
 #define PERF_START(id) do { } while (0)
@@ -241,6 +274,9 @@ inline void perfLoop() {
 inline void perfLoop() {}
 inline void perfReport(bool = false) {}
 inline void perfReset() {}
+inline void perfLossLine(const char *, uint32_t, uint32_t) {}
+inline void perfRecordUs(uint8_t, int64_t) {}
+inline void perfRecordSince(uint8_t, int64_t) {}
 
 #endif  // DEBUG_MODE
 #endif  // PERF_METRICS_H

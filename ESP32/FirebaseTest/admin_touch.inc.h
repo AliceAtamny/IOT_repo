@@ -2,7 +2,7 @@
 // console session. Never read the device's offline cache to build admin screens.
 enum class Reply : uint8_t {
   NONE, LOGIN, ACCOUNTS, LINKS, DIRECTORY, SCAN, SCAN_STATUS, CANCEL_SCAN,
-  HISTORY, AUDIT, SETTINGS, SAVED, CREATED, NETWORKS, NETWORK, CONNECT, HOTSPOT
+  HISTORY, AUDIT, SETTINGS, SAVED, CREATED, NETWORKS, NETWORK, CONNECT, HOTSPOT, PLAYER
 };
 Reply awaiting_ = Reply::NONE;
 uint32_t requestedAt_ = 0;
@@ -47,6 +47,7 @@ void clearSession() {
 }
 void message(const char *heading, const char *detail, bool lock = false) {
   if (lock) clearSession();
+  if (playerMode_) { playerMessage(heading,detail); return; }
   go(Screen::MESSAGE);
   header(heading);
   text(8, 58, detail, 1, ui::TEXT);
@@ -56,6 +57,10 @@ void message(const char *heading, const char *detail, bool lock = false) {
   drawButtons();
 }
 void home() {
+#ifdef ESCAPE_CLOUD
+  go(Screen::MENU);                      // cloud build: Wi-Fi settings are the touchscreen's home
+  return;
+#endif
   if (awaiting_==Reply::SCAN_STATUS) { leaveScan_=true; return; }
   bool cancel = scanning_;
   clearPage();
@@ -149,7 +154,7 @@ void request(const char *op, Reply reply, bool confirmed=false) {
   submit(body,reply);
 }
 void submit(JsonDocument &body, Reply reply) {
-  if (!panel::online() || (!signedIn_ && reply!=Reply::LOGIN) ||
+  if (!panel::online() || (!signedIn_ && reply!=Reply::LOGIN && reply!=Reply::PLAYER) ||
       awaiting_!=Reply::NONE || panel::busy() || body.overflowed() || !panel::send(body)) {
     message("Request unavailable","Sign in and try again.",true);
     return;
@@ -160,6 +165,7 @@ void submit(JsonDocument &body, Reply reply) {
   go(Screen::WAIT);
   header(reply==Reply::LOGIN ? "Signing in" : "Please wait");
   line(84,"Checking with the service...",ui::MUTED);
+  if (reply==Reply::PLAYER) return;      // answers or times out by itself
   tile(5,signedIn_ ? "Sign out" : "Close",B_EXIT,ui::CORAL);
   drawButtons();
 }
@@ -183,6 +189,7 @@ void pollService(uint32_t now) {
   }
   if (reply==Reply::NONE) return;
   if (d["error"].is<const char *>()) {
+    if (reply==Reply::PLAYER) { playerDeclined(d); return; }
     message("Request declined", d["error"].as<const char *>(), reply==Reply::LOGIN);
     return;
   }
@@ -199,9 +206,14 @@ void pollService(uint32_t now) {
         if (p=="players") mayEdit_=true;
         if (p=="sessions") mayViewGames_=true;
       }
+#ifdef ESCAPE_CLOUD
+      go(Screen::MENU);                  // cloud build: the touchscreen serves Wi-Fi settings only
+#else
       go(Screen::HOME);
+#endif
       break;
     }
+    case Reply::PLAYER: playerAccepted(d); break;
     case Reply::DIRECTORY:
       page_=static_cast<JsonDocument&&>(d);
       selectProfile(page_["players"].size() ? 0 : -1);
@@ -289,11 +301,12 @@ const char *timerKey(uint8_t id) {
 }
 void drawTimers() {
   title("Game timers");
-  line(40,"Tap a preset to edit its limit in seconds.");
+  line(40,"Game time of each level. Tap Edit to change it.");
   for (int i=0;i<3;i++) {
     uint8_t id=B_STANDARD+i;
     const int y=67+i*42;
-    text(8,y+9,timerKey(id),2,ui::TEXT);
+    static const char *const LEVEL_LABEL[]={"1 Easy","2 Medium","3 Hard"};   // 7x7, 9x9, 11x11
+    text(8,y+9,LEVEL_LABEL[i],2,ui::TEXT);
     char value[18];
     snprintf(value,sizeof(value),"%u sec",page_[timerKey(id)] | 0u);
     text(123,y+9,value,2,ui::GREEN);

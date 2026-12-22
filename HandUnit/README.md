@@ -114,6 +114,14 @@ the console board when Nur can lend it, or any spare ESP32.
 ### PC tests (no board)
 `cd HandUnit/test && ./run_tests.sh` should end with `==== ALL PASSED ====`.
 
+### Developer timings (optional)
+Set `DEBUG_MODE 1` in `hand_config.h` (or build with `-DDEBUG_MODE=1`). Serial
+commands `perf` (n, avg, min, max, P95 per metric + `PERFCSV,`/`PERFLOSS,` lines)
+and `perfreset`. Measured on this board's clock: tilt decided → sent, one radio
+attempt → acknowledged by the console, event → acknowledged (with resends), and
+delivery loss. See `Documentation/performance_measurement.md`. `perf_metrics.h`
+is copied here by `python3 tools/build_website.py`; edit the one in `ESP32/`.
+
 ---
 
 ## 3. Tonight's test plan (in the order of your tasks)

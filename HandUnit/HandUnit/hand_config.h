@@ -12,6 +12,14 @@
 // ---------------------------------------------------------------- Serial -----
 #define SERIAL_BAUD              115200
 
+// ------------------------------------- developer timings (perf_metrics.h) ---
+// 1 = measure the real hand unit on its own clock and print to the Serial
+// Monitor only (commands: perf = report + CSV, perfreset). 0 = normal build,
+// all timing code compiles away. Also: -DDEBUG_MODE=1 (tools/compile_firmware.sh).
+#ifndef DEBUG_MODE
+#define DEBUG_MODE               0
+#endif
+
 // ------------------------------------------------- which tilt sensor -------
 // 0 = MPU6500 (the planned sensor). 1 = Wii Nunchuk, using its built-in
 // accelerometer as the tilt sensor (team leader's OK on 19 Dec, while the

@@ -15,7 +15,7 @@ function memoryDb() {
   function ref(path = '') {
     const keys = path.split('/').filter(Boolean);
     const value = () => structuredClone(keys.reduce((node,k) => node?.[k],root) ?? null);
-    let min = '', max = '\uffff', limit = Infinity;
+    let min = '', max = '\uffff', before = null, limit = Infinity, first = false, child = null;
     return {
       async set(data) {
         const obj = keys.slice(0,-1).reduce((v,k) => v[k] ||= {}, root);
@@ -33,14 +33,22 @@ function memoryDb() {
         return {committed:result!==undefined};
       },
       orderByKey() { return this; },
+      orderByChild(c) { child = c; return this; },
       startAt(k) { min = k; return this; },
       endAt(k) { max = k; return this; },
+      endBefore(k) { before = k; return this; },
       limitToLast(n) { limit = n; return this; },
+      limitToFirst(n) { limit = n; first = true; return this; },
       async get() {
         const v = value();
-        if (limit === Infinity) return {val:() => v};
-        const chunk = Object.entries(v || {}).sort().filter(([k]) => k>=min && k<=max).slice(-limit);
-        return {val:() => Object.fromEntries(chunk)};
+        if (limit === Infinity && before === null) return {val:() => v};
+        if (child) {
+          const rows = Object.entries(v || {}).filter(([,r]) => r[child] >= (min || -Infinity) && r[child] <= max)
+            .sort(([,a],[,b]) => a[child] - b[child]);
+          return {val:() => Object.fromEntries(first ? rows.slice(0,limit) : rows.slice(-limit))};
+        }
+        const chunk = Object.entries(v || {}).sort().filter(([k]) => k>=min && k<=max && (before === null || k < before));
+        return {val:() => Object.fromEntries(first ? chunk.slice(0,limit) : chunk.slice(-limit))};
       }
     };
   }
@@ -138,9 +146,20 @@ async function exercise(db) {
   await root('settingsSave',{version:0,standard:120,advanced:90,expert:45});
   await assert.rejects(root('settingsSave',{version:1,standard:120,advanced:90,expert:0}),{status:400});
   assert.equal((await root('settings')).standard,120);
-  const {entries} = await root('audit');
-  assert.equal(entries.length,10);
-  assert(!/ABCDEF01|AABBCCDD|@example|password/i.test(JSON.stringify(entries)));
+  const audit = await root('audit');
+  assert.equal(audit.entries.length,20);
+  assert(audit.before);
+  const older = await root('audit',{before:audit.before});
+  assert(older.entries.length > 0);
+  assert(!older.entries.some(e => audit.entries.some(n => n.key === e.key)));
+  assert(older.entries.every(e => e.key < audit.before));
+  await assert.rejects(root('audit',{before:'../x'}),{status:400});
+  for (const page of [audit.entries, older.entries])
+    assert(!/ABCDEF01|AABBCCDD|@example|password/i.test(JSON.stringify(page)));
+  assert(audit.entries.every(e => e.source === undefined || ['web','touch','offline','device'].includes(e.source)));
+  // Account creation needs confirmation too (it can grant admin).
+  await assert.rejects(api.run('owner',{op:'userCreate',role:'admin',name:'Sneaky',email:'s@example.org',
+    version:(await root('users')).version}),{status:400});
 }
 
 test('admin, assigned facilitator, player, scan provenance, history, sessions and revocation', () => exercise(memoryDb()));
@@ -234,6 +253,35 @@ test('session IDs: new and old formats, several consoles, key paging, play order
   assert.equal((await api.run('owner',{op:'historyStats'})).totalGames,total-1);
   assert.equal((await db.ref('sessions/S-000001').get()).val().sessionId,'S-000001');            // old history untouched
 });
+test('audit: source and reason kept, emails rejected, retention removes only old entries', async () => {
+  const {api,db} = await setup();
+  const ref = await api.audit('owner','login.fail','0123456789abcdef',{status:'denied',source:'touch',reason:'bad password'});
+  const row = (await ref.get()).val();
+  assert.equal(row.source,'touch'); assert.equal(row.status,'denied'); assert.equal(row.reason,'bad password');
+  const tagged = (await (await api.audit('owner','reset.request','someone@example.org')).get()).val();
+  assert.equal(tagged.target,'');                                   // an email never becomes a target
+  await db.ref('audit/00000-old').set({at:Date.now()-200*86400000,uid:'owner',op:'x',target:'',status:'applied'});
+  assert.equal(await api.pruneAudit(),1);
+  assert.equal((await db.ref('audit/00000-old').get()).val(),null);
+  assert((await ref.get()).val());
+});
+
+test('device install prefixes: registered once per console, prefix history kept', async () => {
+  const {api,db} = await setup();
+  await api.registerDevice('box','0A1B2C3D');
+  assert.equal((await db.ref('devices/box/prefix').get()).val(),'S-0A1B2C3D-');
+  await api.registerDevice('box','0A1B2C3D');                       // reconnect: unchanged
+  assert.equal((await db.ref('devices/box/previousPrefix').get()).val(),null);
+  await api.registerDevice('box','FFEE0011');                       // renewed after a conflict
+  assert.equal((await db.ref('devices/box/prefix').get()).val(),'S-FFEE0011-');
+  assert.equal((await db.ref('devices/box/previousPrefix').get()).val(),'S-0A1B2C3D-');
+  await db.ref('devices/other').set({active:true});
+  await assert.rejects(api.registerDevice('other','0A1B2C3D'),{status:409});   // another console's install
+  await assert.rejects(api.registerDevice('box','not-hex'),{status:403});
+  await db.ref('devices/gone').set({active:false});
+  await assert.rejects(api.registerDevice('gone','12345678'),{status:403});
+});
+
 test('concurrent stale changes cannot remove the last enabled admin', async () => {
   const {root,add,list} = await setup();
   const second = await add('admin','Peer');
@@ -275,7 +323,7 @@ test('real RTDB SDK, transactions and merged rules in a temporary local namespac
   const ns = 'demo-escape-'+randomUUID().slice(0,8);
   const loaded = await fetch('http://'+host+'/.settings/rules.json?ns='+ns,{
     method:'PUT',headers:{Authorization:'Bearer owner'},
-    body:JSON.stringify(require('../Documentation/firebase_rules.json'))
+    body:JSON.stringify(require('../Documentation/firebase_rules_gateway.json'))
   });
   assert.equal(loaded.status,200,await loaded.text());
   function as(uid) {
@@ -288,7 +336,7 @@ test('real RTDB SDK, transactions and merged rules in a temporary local namespac
   await exercise(db);
   for (const uid of [null,'owner','intruder']) {
     const client = as(uid);
-    for (const path of ['devices','audit','access','sessions','gameSettings','playerDirectory'])
+    for (const path of ['devices','audit','access','sessions','gameSettings','playerDirectory','installOwners','sessionTombstones'])
       await assert.rejects(client.ref(path).get(),/permission.denied/i);
     await assert.rejects(client.ref('access/users/owner/role').set('admin'),/permission.denied/i);
   }
@@ -299,6 +347,24 @@ test('real RTDB SDK, transactions and merged rules in a temporary local namespac
   const sample = {sessionId:'S-123456',playerId:'P-ABCDEF12345678901234',playerName:"O'Reilly",
     level:2,mazeSize:5,puzzle:'maze',mode:'movement',result:'SUCCESS',durationSec:15,moves:3,wallHits:1,pauses:0};
   const dst = device.ref('sessions/'+sample.sessionId);
+  await assert.rejects(dst.set(sample),/permission.denied/i);        // legacy IDs only for flagged consoles
+  await db.ref('devices/box/legacy').set(true);
+  // New-format IDs only under the console's registered prefix (G11).
+  const fresh = {...sample,sessionId:'S-0A1B2C3D-000001'};
+  await assert.rejects(device.ref('sessions/'+fresh.sessionId).set(fresh),/permission.denied/i);
+  await db.ref('devices/box/prefix').set('S-0A1B2C3D-');
+  await device.ref('sessions/'+fresh.sessionId).set(fresh);
+  assert.deepEqual((await device.ref('sessions/'+fresh.sessionId).get()).val(),fresh);
+  const foreign = {...sample,sessionId:'S-99999999-000001'};
+  await assert.rejects(device.ref('sessions/'+foreign.sessionId).set(foreign),/permission.denied/i);
+  await db.ref('devices/box2').set({active:true,prefix:'S-99999999-'});
+  const other = as('box2');
+  await assert.rejects(other.ref('sessions/'+fresh.sessionId).get(),/permission.denied/i);
+  await assert.rejects(other.ref('sessions/S-0A1B2C3D-000002').set({...sample,sessionId:'S-0A1B2C3D-000002'}),/permission.denied/i);
+  await db.ref('devices/box/previousPrefix').set('S-0A1B2C3D-');
+  await db.ref('devices/box/prefix').set('S-11112222-');
+  const older = {...sample,sessionId:'S-0A1B2C3D-000003'};
+  await device.ref('sessions/'+older.sessionId).set(older);          // queued under the previous prefix
   await dst.set(sample);
   await dst.set(sample);
   assert.deepEqual((await dst.get()).val(),sample);
@@ -309,4 +375,26 @@ test('real RTDB SDK, transactions and merged rules in a temporary local namespac
   await assert.rejects(dst.set(sample),/permission.denied/i);
   await db.ref('devices/box/active').set(false);
   await assert.rejects(device.ref('gameSettings').get(),/permission.denied/i);
+});
+
+test('players without a card; a typed username finds the right player',async()=>{
+  const {api,root,add,db} = await setup();
+  await assert.rejects(root('create',{version:0,name:'Dana',level:1}),{status:400});
+  await assert.rejects(root('create',{version:0,name:'Dana',level:1,noCard:true,confirm:false}),{status:400});
+  await root('create',{version:0,name:'Dana',level:1,noCard:true});
+  await root('create',{version:1,name:'Noam',level:2,noCard:true});
+  await root('create',{version:2,name:'Noam',level:1},{card:'ABCDEF01'});
+  assert.deepEqual((await db.ref('playerDirectory/cards').get()).val(),
+    {ABCDEF01:(await root('players')).players.find(p => p.assigned).id});
+  const dana = (await root('players')).players.find(p => p.name === 'Dana');
+  assert.equal(dana.assigned,false);
+  assert.equal((await api.findPlayers('dana'))[0].account,null);
+  const pat = await add('player','Pat',{playerId:dana.id});
+  for (const name of ['Dana',' dana ','PAT','pat@example.org']) {
+    const found = await api.findPlayers(name);
+    assert.deepEqual(found.map(p => [p.id,p.account.uid]),[[dana.id,pat.uid]],name);
+  }
+  assert.equal((await api.findPlayers('Noam')).length,2);
+  for (const name of ['Nobody','Admin','owner@example.org','__proto__','constructor'])
+    assert.deepEqual(await api.findPlayers(name),[],name);
 });

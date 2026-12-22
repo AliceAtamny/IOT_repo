@@ -2,6 +2,7 @@
 #include "secure_link.h"
 #include "player_admin.h"
 #include "wifi_settings_web.h"
+inline bool offlineAuditEmit(JsonDocument &d) { return gateway::emit(d); }   // offline events -> gateway -> /audit
 #include "offline_mode.h"      // local dashboard, only while the gateway is unreachable
 
 namespace gateway {
@@ -44,6 +45,7 @@ namespace gateway {
 inline void handle(JsonDocument &d,const ConsoleState &s) {
   const char *kind=d["type"] | "";
   if (!strcmp(kind,"touchResult")) { panel::deliver(d); return; }
+  if (!strcmp(kind,"auditSaved")) { offlineAuditSaved(d["n"] | 0U); return; }
   if (!strcmp(kind,"lock")) { panel::invalidate(); return; }
   if (!grants::sequence(d["seq"] | 0U,lastSeq)) return;
   if (!strcmp(kind,"refresh")) { players::refresh(); return; }
@@ -65,7 +67,15 @@ inline void handle(JsonDocument &d,const ConsoleState &s) {
     WsCommand c{};
     if (!ws_link_detail::parseCmd(d["cmd"] | "",c.cmd)) return;
     c.id=d["id"] | -1; c.clientId=d["route"] | 0U; c.rxUs=PERF_NOW();
-    if (!c.clientId || c.id<0 || !grants::controls(actor,role,d["scope"],s.playerId) ||
+    const bool idleOrEnded=s.state==GameState::IDLE || s.state==GameState::ENDED;
+    const bool resetIdle=c.cmd==WsCmd::RESET && d["anyScope"]==true && grants::resetsIdle(actor,role,idleOrEnded);
+    const int level=d["level"] | 0;
+    const bool levelOk=c.cmd==WsCmd::LEVEL && grants::setsLevel(actor,role,level);
+    if (levelOk) c.level=(uint8_t)level;
+    // Like LEVEL: any facilitator may choose the next game's time, only while IDLE.
+    const bool timeOk=c.cmd==WsCmd::SET_TIME && d["anyScope"]==true && grants::resetsIdle(actor,role,s.state==GameState::IDLE);
+    c.seconds=d["seconds"] | (uint16_t)0;
+    if (!c.clientId || c.id<0 || !(resetIdle || levelOk || timeOk || grants::controls(actor,role,d["scope"],s.playerId)) ||
         strcmp(d["session"] | "",s.sessionId) ||
         (c.cmd==WsCmd::RESET && d["confirm"]!=true) ||
         (c.cmd==WsCmd::START && (!players::storageOk || players::cache.conflict ||
@@ -92,6 +102,7 @@ inline void gatewayLoop(const ConsoleState &s) {
     if (open()) {players::refresh(); wsSendState(s);}
   }
   players::expire(open() && s.state==GameState::IDLE);
+  if (open()) offlineAuditUpload();                  // events from offline mode -> /audit
   if (panel::busy() && millis()-panel::since>20000) {panel::invalidate(); resetLink.store(true);}
   Frame *f=nullptr;
   if (incoming && xQueueReceive(incoming,&f,0)==pdTRUE) {

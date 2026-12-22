@@ -8,3 +8,19 @@ tools/.web-test/
 __pycache__/
 
 wifi_local.h
+# Secrets: never commit. Copy ESP32/secrets_local.example.h to ESP32/secrets_local.h;
+# tools/build_website.py copies it into each sketch folder (also ignored).
+ESP32/secrets_local.h
+ESP32/*/secrets_local.h
+backend/.env
+*.pem
+*service-account*.json
+.vscode/
+ESP32/build_info.h
+ESP32/*/build_info.h
+
+# Firebase Hosting: account emails, written by backend/cloud_setup.js
+Website/site_config.js
+.firebase/
+.firebaserc
+build/

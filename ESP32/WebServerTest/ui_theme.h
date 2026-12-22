@@ -48,6 +48,16 @@ inline void button(Adafruit_GFX &g, const Rect &r, const char *label, uint8_t si
   textCenter(g, r, label, size, fg);
 }
 
+/** Arrow and "Back", centred in a button (at least 80 px wide). */
+inline void backLabel(Adafruit_GFX &g, const Rect &r, uint16_t color) {
+  const int16_t x = r.x + (r.w - 66) / 2, cy = r.y + r.h / 2;
+  g.fillTriangle(x, cy, x + 9, cy - 8, x + 9, cy + 8, color);
+  g.fillRect(x + 9, cy - 2, 6, 4, color);
+  g.setTextSize(2); g.setTextColor(color);
+  g.setCursor(x + 20, cy - 7);
+  g.print("Back");
+}
+
 /** 4-bar signal strength icon (w ~18, h 14) at x,y (bottom-left origin y+14). */
 inline void signalBars(Adafruit_GFX &g, int16_t x, int16_t y, int8_t rssi, uint16_t color = CYAN) {
   const int bars = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : rssi > -127 ? 1 : 0;

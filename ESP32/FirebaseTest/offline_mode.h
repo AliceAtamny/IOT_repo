@@ -1,6 +1,6 @@
 /* =====================================================================
  * offline_mode.h · IoT Escape Box console · local dashboard while offline
- * Group 6 · used by gateway_commands.h (ESCAPE_GATEWAY builds)
+ * Group 6 · used by cloud_commands.h (ESCAPE_CLOUD) and gateway_commands.h (ESCAPE_GATEWAY)
  *
  * NORMAL OPERATION: nothing here runs. The console has no listener; browsers
  * reach it only through the gateway (secure_link.h).
@@ -23,6 +23,11 @@
  * A browser must send {"type":"auth","code":"123456"} first; until then it
  * gets nothing. 5 wrong codes lock local access for 60 s (doubling, max
  * 15 min). At most 3 devices on the access point, 2 dashboards.
+ * RESET needs {"confirm":true}, as through the gateway.
+ * Wi-Fi: a signed-in dashboard may ask the console to try another network
+ * (only between games). The old network stays if the new one fails.
+ * Every sign-in, wrong code, command and Wi-Fi change is kept in flash
+ * (up to 32 events) and sent to the gateway's /audit log once it is back.
  * ESP-NOW keeps working: the access point stays on the radio's channel.
  * ===================================================================== */
 #ifndef OFFLINE_MODE_H
@@ -31,6 +36,8 @@
 #include <ESPAsyncWebServer.h>
 #include <ArduinoJson.h>
 #include <esp_random.h>
+#include <Preferences.h>
+#include <time.h>
 #include "website_data.h"
 #include "wifi_manager.h"
 
@@ -41,7 +48,9 @@
 #define OFFLINE_LEAVE_MS 10000        // gateway back this long (and no game) -> normal mode
 #endif
 #ifndef OFFLINE_ORIGIN
-#ifdef ADMIN_ORIGIN
+#if defined(ESCAPE_CLOUD) && defined(SITE_URL)
+#define OFFLINE_ORIGIN SITE_URL               // the website on Firebase Hosting
+#elif defined(ADMIN_ORIGIN)
 #define OFFLINE_ORIGIN ADMIN_ORIGIN
 #else
 #define OFFLINE_ORIGIN ""
@@ -52,8 +61,45 @@ namespace offline {
 constexpr uint32_t LOCAL_FLAG = 0x80000000u;   // WsCommand.clientId of a local dashboard
 constexpr uint8_t MAX_DASHBOARDS = 2;
 
-enum class In : uint8_t { CONNECT, AUTH, COMMAND, BAD, GONE };
-struct Inbox { In kind; uint32_t client; int32_t id; WsCmd cmd; char code[8]; };
+enum class In : uint8_t { CONNECT, AUTH, COMMAND, WIFI, BAD, GONE };
+struct Inbox { In kind; uint32_t client; int32_t id; WsCmd cmd; uint8_t level; uint16_t seconds; bool confirm; char code[8]; char ssid[33]; char pass[64]; };
+
+/* ---- offline audit: events kept in flash until the gateway stores them ---- */
+enum class Ev : uint8_t { CODE_OK, CODE_WRONG, LOCKED, COMMAND, WIFI };
+struct Event { uint32_t atSec; uint8_t kind, cmd, ok, pad; };   // cmd: 0 none, 1..4 START..RESET, 5 CONNECT, 6 LEVEL, 7 SET_TIME
+constexpr uint8_t AUDIT_MAX = 32;
+struct AuditLog { uint8_t count; Event e[AUDIT_MAX]; };
+inline AuditLog &auditLog() {
+  static AuditLog log{};
+  static bool loaded = false;
+  if (!loaded) {
+    loaded = true;
+    Preferences p;
+    if (p.begin("offaudit", true)) {
+      if (p.getBytesLength("log") == sizeof(log)) p.getBytes("log", &log, sizeof(log));
+      p.end();
+    }
+    if (log.count > AUDIT_MAX) log.count = 0;
+  }
+  return log;
+}
+inline void auditPersist() {
+  Preferences p;
+  if (p.begin("offaudit", false)) { p.putBytes("log", &auditLog(), sizeof(AuditLog)); p.end(); }
+}
+inline uint8_t cmdCode(WsCmd c) {
+  return c == WsCmd::START ? 1 : c == WsCmd::PAUSE ? 2 : c == WsCmd::RESUME ? 3 : c == WsCmd::LEVEL ? 6 : c == WsCmd::SET_TIME ? 7 : 4;
+}
+inline void auditAdd(Ev kind, uint8_t cmd = 0, bool ok = true) {
+  AuditLog &log = auditLog();
+  if (log.count == AUDIT_MAX) {                       // full: drop the oldest, keep the newest
+    memmove(log.e, log.e + 1, sizeof(Event) * (AUDIT_MAX - 1));
+    log.count--;
+  }
+  const time_t now = time(nullptr);
+  log.e[log.count++] = Event{now > 1700000000 ? (uint32_t)now : 0u, (uint8_t)kind, cmd, (uint8_t)ok, 0};
+  auditPersist();
+}
 
 struct State {
   bool active = false, serverUp = false;
@@ -78,7 +124,7 @@ inline void push(const Inbox &m) { if (st().inbox) xQueueSend(st().inbox, &m, 0)
 
 inline void sendTo(uint32_t client, JsonDocument &d) {
   if (!st().ws) return;
-  char buf[512];
+  static char buf[1024];                    // state with an 11x11 maze: ~600 bytes
   const size_t n = serializeJson(d, buf, sizeof(buf));
   if (n && n < sizeof(buf)) st().ws->text(client, buf, n);
 }
@@ -101,13 +147,18 @@ inline void onWs(AsyncWebSocket *, AsyncWebSocketClient *c, AwsEventType t, void
   } else if (t == WS_EVT_DATA) {
     AwsFrameInfo *info = (AwsFrameInfo *)arg;
     m.kind = In::BAD;
-    if (info->final && info->index == 0 && info->len == len && info->opcode == WS_TEXT && len < 200) {
+    if (info->final && info->index == 0 && info->len == len && info->opcode == WS_TEXT && len < 256) {
       JsonDocument d;
       if (!deserializeJson(d, (const char *)data, len)) {
         const char *type = d["type"] | "";
         if (!strcmp(type, "auth")) { m.kind = In::AUTH; strlcpy(m.code, d["code"] | "", sizeof(m.code)); }
         else if (!strcmp(type, "command") && ws_link_detail::parseCmd(d["cmd"] | "", m.cmd) && d["id"].is<int32_t>()) {
-          m.kind = In::COMMAND; m.id = d["id"].as<int32_t>();
+          m.kind = In::COMMAND; m.id = d["id"].as<int32_t>(); m.confirm = d["confirm"] == true;
+          m.level = d["level"] | 0;
+          m.seconds = d["seconds"] | (uint16_t)0;
+        } else if (!strcmp(type, "wifi") && d["ssid"].is<const char *>() && d["password"].is<const char *>()) {
+          m.kind = In::WIFI; m.confirm = d["confirm"] == true;
+          strlcpy(m.ssid, d["ssid"] | "", sizeof(m.ssid)); strlcpy(m.pass, d["password"] | "", sizeof(m.pass));
         }
       }
     }
@@ -219,6 +270,38 @@ inline bool offlineNextCommand(WsCommand &out) {
   return true;
 }
 
+/* ---- offline audit upload (called by gateway_commands.h while the gateway is open) ---- */
+inline void offlineAuditUpload() {
+  using namespace offline;
+  static uint32_t lastSent = 0;
+  AuditLog &log = auditLog();
+  if (!log.count || (lastSent && millis() - lastSent < 10000)) return;
+  static const char *const kinds[] = {"code_ok", "code_wrong", "locked", "command", "wifi"};
+  static const char *const cmds[] = {"", "START", "PAUSE", "RESUME", "RESET", "CONNECT", "LEVEL", "SET_TIME"};
+  JsonDocument d;
+  d["type"] = "offlineAudit";
+  JsonArray a = d["entries"].to<JsonArray>();
+  for (uint8_t i = 0; i < log.count; i++) {
+    const Event &e = log.e[i];
+    JsonObject o = a.add<JsonObject>();
+    o["kind"] = kinds[e.kind < 5 ? e.kind : 0];
+    o["cmd"] = cmds[e.cmd < 8 ? e.cmd : 0];
+    o["ok"] = e.ok != 0;
+    if (e.atSec) o["at"] = (uint64_t)e.atSec * 1000ULL;
+  }
+  if (offlineAuditEmit(d)) lastSent = millis();     // defined by the transport (gateway or cloud)
+}
+/** The gateway stored the first n events: remove them from flash. */
+inline void offlineAuditSaved(uint32_t n) {
+  using namespace offline;
+  AuditLog &log = auditLog();
+  if (!n) return;
+  if (n > log.count) n = log.count;
+  memmove(log.e, log.e + n, sizeof(Event) * (log.count - n));
+  log.count -= n;
+  auditPersist();
+}
+
 /** Call every loop() with whether the gateway is open and a game is being played. */
 inline void offlineLoop(const ConsoleState &s, bool gatewayOpen, bool gameActive) {
   using namespace offline;
@@ -246,7 +329,8 @@ inline void offlineLoop(const ConsoleState &s, bool gatewayOpen, bool gameActive
         JsonDocument d; d["type"] = "auth";
         if (lockedSeconds()) { d["ok"] = false; d["reason"] = "LOCKED"; d["retryIn"] = lockedSeconds(); sendTo(m.client, d); drop(m.client, 4429, "locked"); break; }
         if (!checkCode(m.code)) {
-          if (++x.failures >= 5) { x.failures = 0; x.lockedUntil = now + x.lockMs; x.lockMs = min<uint32_t>(x.lockMs * 2, 900000); }
+          auditAdd(Ev::CODE_WRONG, 0, false);
+          if (++x.failures >= 5) { x.failures = 0; x.lockedUntil = now + x.lockMs; x.lockMs = min<uint32_t>(x.lockMs * 2, 900000); auditAdd(Ev::LOCKED, 0, false); }
           d["ok"] = false; d["reason"] = "WRONG_CODE"; sendTo(m.client, d); drop(m.client, 4401, "wrong code");
           Serial.println("[OFFLINE] wrong access code from a local dashboard");
           break;
@@ -256,6 +340,7 @@ inline void offlineLoop(const ConsoleState &s, bool gatewayOpen, bool gameActive
         if (slot < 0) { d["ok"] = false; d["reason"] = "FULL"; sendTo(m.client, d); drop(m.client, 4409, "full"); break; }
         x.failures = 0; x.lockMs = 60000;
         x.authed[slot] = m.client;
+        auditAdd(Ev::CODE_OK);
         d["ok"] = true; sendTo(m.client, d);
         JsonDocument st2; ws_link_detail::fillState(st2, s); sendTo(m.client, st2);   // §6 a: state at once
         Serial.printf("[OFFLINE] local dashboard #%u signed in\n", (unsigned)m.client);
@@ -263,9 +348,29 @@ inline void offlineLoop(const ConsoleState &s, bool gatewayOpen, bool gameActive
       }
       case In::COMMAND:
         if (!isAuthed(m.client)) { drop(m.client, 4401, "sign in first"); break; }
-        x.cmd = WsCommand{}; x.cmd.clientId = m.client | LOCAL_FLAG; x.cmd.id = m.id; x.cmd.cmd = m.cmd; x.cmd.rxUs = PERF_NOW();
+        x.cmd = WsCommand{}; x.cmd.clientId = m.client | LOCAL_FLAG; x.cmd.id = m.id; x.cmd.cmd = m.cmd; x.cmd.level = m.level; x.cmd.seconds = m.seconds; x.cmd.rxUs = PERF_NOW();
+        if (m.cmd == WsCmd::RESET && !m.confirm) {         // same rule as the gateway
+          offlineSendAck(x.cmd, "CONFIRM_REQUIRED");
+          auditAdd(Ev::COMMAND, cmdCode(m.cmd), false);
+          break;
+        }
+        auditAdd(Ev::COMMAND, cmdCode(m.cmd), true);
         x.hasCmd = true;
         break;
+      case In::WIFI: {
+        if (!isAuthed(m.client)) { drop(m.client, 4401, "sign in first"); memset(m.pass, 0, sizeof(m.pass)); break; }
+        JsonDocument d; d["type"] = "wifi";
+        if (!m.confirm) { d["ok"] = false; d["reason"] = "CONFIRM_REQUIRED"; }
+        else if (s.state != GameState::IDLE && s.state != GameState::ENDED) { d["ok"] = false; d["reason"] = "GAME_RUNNING"; }
+        else if (!wifiRequestConnect(m.ssid, m.pass)) { d["ok"] = false; d["reason"] = "INVALID"; }
+        else { d["ok"] = true; d["ssid"] = (const char *)m.ssid; }
+        memset(m.pass, 0, sizeof(m.pass));
+        auditAdd(Ev::WIFI, 5, d["ok"] == true);
+        sendTo(m.client, d);
+        Serial.println(d["ok"] == true ? "[OFFLINE] local dashboard asked to try another Wi-Fi network"
+                                        : "[OFFLINE] Wi-Fi change refused");
+        break;
+      }
       case In::BAD:
         if (!isAuthed(m.client)) drop(m.client, 4401, "sign in first");
         break;

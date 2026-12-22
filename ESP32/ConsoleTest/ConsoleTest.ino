@@ -113,6 +113,9 @@ void handleCommand(const WsCommand &c) {
       game.state = GameState::WAIT_READY;                // play continues only after CONFIRM
       Serial.println("[GAME] Waiting for the hand-module button: type b");
       break;
+    case WsCmd::SET_TIME:                                // only in EscapeBoxConsole
+      wsSendAck(c, "UNKNOWN_COMMAND");
+      return;
     case WsCmd::RESET:
       game.state = GameState::IDLE;
       game.playerId[0] = 0; game.playerName[0] = 0;

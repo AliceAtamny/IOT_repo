@@ -105,6 +105,7 @@ inline bool begin() {
   return incoming && outgoing && credentials &&
     xTaskCreate(worker,"gateway",10240,nullptr,1,nullptr)==pdPASS;
 }
+static uint32_t reportedInstall=0;
 inline void updateToken() {
   static uint32_t last;
   if (!credentials || millis()-last<10000) return;
@@ -112,13 +113,22 @@ inline void updateToken() {
   if (firebase_link_detail::state().phase!=firebase_link_detail::Phase::READY) return;
   String t=firebase_link_detail::app().getToken();
   if (!t.length() || t.length()>4096) return;
+  const uint32_t install=sessionInstallId();
+  if (!install) return;
+  // A new install ID (after a session-ID conflict) must be registered by the
+  // gateway before Firebase accepts results under it: reconnect once.
+  if (reportedInstall && install!=reportedInstall) resetLink.store(true);
+  reportedInstall=install;
+  char hex[9];
+  snprintf(hex,sizeof(hex),"%08lX",(unsigned long)install);
   JsonDocument d;
-  d["type"]="auth"; d["token"]=t;
+  d["type"]="auth"; d["token"]=t; d["install"]=hex;
   Frame *f=allocate(measureJson(d),0);
   if (f && (serializeJson(d,f->text,f->len+1)!=f->len || xQueueSend(credentials,&f,0)!=pdTRUE)) destroy(f);
 }
 }
 
+#if !defined(ESCAPE_CLOUD)
 namespace panel {
 static uint32_t nextId=0, pending=0, since=0;
 static JsonDocument result;
@@ -162,3 +172,6 @@ inline bool take(JsonDocument &out) {
   return true;
 }
 }
+#else
+#include "cloud_panel.h"   // touchscreen settings without a gateway (Firebase sign-in / physical setup)
+#endif

@@ -3,39 +3,123 @@
     ".read": false,
     ".write": false,
     "access": {
-      ".read": false,
-      ".write": false
+      "users": {
+        "$uid": {
+          ".read": "auth != null && (auth.uid === $uid || (auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && root.child('access').child('users').child(auth.uid).child('role').val() === 'admin'))",
+          ".write": false
+        }
+      }
     },
     "devices": {
       ".read": false,
       ".write": false
     },
-    "audit": {
-      ".read": false,
-      ".write": false
+    "console": {
+      "state": {
+        ".read": "(auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && (root.child('access').child('users').child(auth.uid).child('role').val() === 'admin' || root.child('access').child('users').child(auth.uid).child('role').val() === 'facilitator'))",
+        ".write": "(auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists())"
+      },
+      "scan": {
+        ".read": "(auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && (root.child('access').child('users').child(auth.uid).child('role').val() === 'admin' || root.child('access').child('users').child(auth.uid).child('role').val() === 'facilitator'))",
+        ".write": "(auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists())"
+      },
+      "inbox": {
+        ".read": "(auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists())",
+        "$id": {
+          ".write": "((auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && (root.child('access').child('users').child(auth.uid).child('role').val() === 'admin' || root.child('access').child('users').child(auth.uid).child('role').val() === 'facilitator')) && !data.exists() && newData.exists()) || ((auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists()) && !newData.exists())",
+          ".validate": "newData.hasChildren(['kind','by','role','at']) && newData.child('by').val() === auth.uid && newData.child('role').val() === root.child('access').child('users').child(auth.uid).child('role').val() && newData.child('at').val() === now && ((newData.child('kind').val() === 'command' && newData.child('cmd').isString() && newData.child('cmd').val().matches(/^(START|PAUSE|RESUME|RESET|LEVEL|SET_TIME)$/) && (newData.child('cmd').val() !== 'RESET' || newData.child('confirm').val() === true) && (newData.child('cmd').val() !== 'SET_TIME' || (newData.child('seconds').isNumber() && newData.child('seconds').val() % 1 === 0 && newData.child('seconds').val() >= 30 && newData.child('seconds').val() <= 3600)) && (newData.child('cmd').val() !== 'LEVEL' || newData.child('level').val() === 1 || newData.child('level').val() === 2 || newData.child('level').val() === 3)) || (newData.child('kind').val() === 'request' && newData.child('op').isString() && (newData.child('op').val() === 'refresh' || (root.child('access').child('users').child(auth.uid).child('role').val() === 'admin' && newData.child('op').val().matches(/^(wifiStatus|wifiNetworks|wifiScan|wifiConnect|wifiCancel|wifiForget|wifiHotspot|scan|cancelScan)$/)))))"
+        }
+      },
+      "outbox": {
+        "$id": {
+          ".read": "(auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && (root.child('access').child('users').child(auth.uid).child('role').val() === 'admin' || root.child('access').child('users').child(auth.uid).child('role').val() === 'facilitator'))",
+          ".write": "(auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists()) || ((auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && (root.child('access').child('users').child(auth.uid).child('role').val() === 'admin' || root.child('access').child('users').child(auth.uid).child('role').val() === 'facilitator')) && !newData.exists() && data.child('by').val() === auth.uid)"
+        }
+      }
     },
-    "sessionTombstones": {
-      ".read": false,
-      ".write": false
+    "playerDirectory": {
+      ".read": "(auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && (root.child('access').child('users').child(auth.uid).child('role').val() === 'admin' || root.child('access').child('users').child(auth.uid).child('role').val() === 'facilitator')) || (auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists())",
+      ".write": "(auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && root.child('access').child('users').child(auth.uid).child('role').val() === 'admin')",
+      ".validate": "newData.child('revision').isNumber() && ((!data.exists() && newData.child('revision').val() === 1) || (data.exists() && newData.child('revision').val() === data.child('revision').val() + 1))",
+      "revision": {
+        ".write": "(auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && (root.child('access').child('users').child(auth.uid).child('role').val() === 'admin' || root.child('access').child('users').child(auth.uid).child('role').val() === 'facilitator')) && root.child('console').child('scan').child('unknown').val() === true && root.child('console').child('scan').child('at').val() > now - 300000 && newData.val() === (root.child('playerDirectory').child('revision').exists() ? root.child('playerDirectory').child('revision').val() + 1 : 1) && !root.child('playerDirectory').child('cards').child(root.child('console').child('scan').child('card').val()).exists() && newData.parent().child('cards').child(root.child('console').child('scan').child('card').val()).exists()",
+        ".validate": "newData.isNumber()"
+      },
+      "profiles": {
+        "$id": {
+          ".write": "(auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && (root.child('access').child('users').child(auth.uid).child('role').val() === 'admin' || root.child('access').child('users').child(auth.uid).child('role').val() === 'facilitator')) && root.child('console').child('scan').child('unknown').val() === true && root.child('console').child('scan').child('at').val() > now - 300000 && !data.exists() && newData.child('active').val() === true && newData.parent().parent().child('cards').child(root.child('console').child('scan').child('card').val()).val() === $id",
+          ".validate": "$id.matches(/^P-[A-F0-9]{20}$/) && newData.hasChildren(['name','active','difficulty'])",
+          "name": {
+            ".validate": "newData.isString() && newData.val().matches(/^[a-zA-Z0-9 ._'-]{1,18}$/) && newData.val().matches(/.*[a-zA-Z0-9].*/) && !newData.val().matches(/^ .*/) && !newData.val().matches(/.* $/)"
+          },
+          "active": {
+            ".validate": "newData.isBoolean()"
+          },
+          "difficulty": {
+            ".validate": "newData.val() === 1 || newData.val() === 2 || newData.val() === 3"
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      },
+      "cards": {
+        "$card": {
+          ".write": "(auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && (root.child('access').child('users').child(auth.uid).child('role').val() === 'admin' || root.child('access').child('users').child(auth.uid).child('role').val() === 'facilitator')) && root.child('console').child('scan').child('unknown').val() === true && root.child('console').child('scan').child('at').val() > now - 300000 && $card === root.child('console').child('scan').child('card').val() && !data.exists() && newData.isString() && !root.child('playerDirectory').child('profiles').child(newData.val()).exists() && newData.parent().parent().child('profiles').child(newData.val()).exists() && newData.parent().parent().child('revision').val() === (root.child('playerDirectory').child('revision').exists() ? root.child('playerDirectory').child('revision').val() + 1 : 1)",
+          ".validate": "$card.matches(/^([A-F0-9]{8}|[A-F0-9]{14})$/) && newData.isString() && newData.parent().parent().child('profiles').child(newData.val()).exists() && ((data.exists() && data.val() === newData.val()) || $card === root.child('console').child('scan').child('card').val())"
+        }
+      },
+      "$other": {
+        ".validate": false
+      }
     },
-    "unit_tests": {
-      "$uid": {
-        ".read": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists() && auth.uid === $uid",
-        ".write": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists() && auth.uid === $uid"
+    "playerLogins": {
+      ".read": "(auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists())",
+      "$id": {
+        ".write": "((auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && (root.child('access').child('users').child(auth.uid).child('role').val() === 'admin' || root.child('access').child('users').child(auth.uid).child('role').val() === 'facilitator')) && !data.exists() && newData.exists() && !root.child('playerDirectory').child('profiles').child($id).exists() && newData.parent().parent().child('playerDirectory').child('profiles').child($id).exists()) || ((auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && root.child('access').child('users').child(auth.uid).child('role').val() === 'admin') && (!newData.exists() || root.child('playerDirectory').child('profiles').child($id).exists()))",
+        ".validate": "$id.matches(/^P-[A-F0-9]{20}$/) && newData.hasChildren(['salt','hash','rounds'])",
+        "salt": {
+          ".validate": "newData.isString() && newData.val().matches(/^[A-F0-9]{32}$/)"
+        },
+        "hash": {
+          ".validate": "newData.isString() && newData.val().matches(/^[A-F0-9]{64}$/)"
+        },
+        "rounds": {
+          ".validate": "newData.val() === 10000"
+        },
+        "$other": {
+          ".validate": false
+        }
       }
     },
     "gameSettings": {
-      ".read": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists()",
-      ".write": false
-    },
-    "playerDirectory": {
-      ".read": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists()",
-      ".write": false
+      ".read": "(auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && (root.child('access').child('users').child(auth.uid).child('role').val() === 'admin' || root.child('access').child('users').child(auth.uid).child('role').val() === 'facilitator')) || (auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists())",
+      ".write": "(auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && root.child('access').child('users').child(auth.uid).child('role').val() === 'admin')",
+      ".validate": "newData.hasChildren(['standard','advanced','expert','version']) && ((!data.exists() && newData.child('version').val() === 1) || (data.exists() && newData.child('version').val() === data.child('version').val() + 1))",
+      "standard": {
+        ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 30 && newData.val() <= 3600"
+      },
+      "advanced": {
+        ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 30 && newData.val() <= 3600"
+      },
+      "expert": {
+        ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 30 && newData.val() <= 3600"
+      },
+      "version": {
+        ".validate": "newData.isNumber()"
+      },
+      "$other": {
+        ".validate": false
+      }
     },
     "sessions": {
+      ".read": "(auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && (root.child('access').child('users').child(auth.uid).child('role').val() === 'admin' || root.child('access').child('users').child(auth.uid).child('role').val() === 'facilitator'))",
+      ".indexOn": [
+        "endedAt"
+      ],
       "$sessionId": {
-        ".read": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists() && $sessionId.matches(/^S-([0-9]{6}|[0-9A-F]{8}-[0-9]{6})$/)",
-        ".write": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists() && $sessionId.matches(/^S-([0-9]{6}|[0-9A-F]{8}-[0-9]{6})$/) && newData.exists() && !root.child('sessionTombstones').child($sessionId).exists() && (!data.exists() || newData.child('endedAt').val() === data.child('endedAt').val())",
+        ".read": "(auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists()) && $sessionId.matches(/^S-([0-9]{6}|[0-9A-F]{8}-[0-9]{6})$/)",
+        ".write": "((auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists()) && $sessionId.matches(/^S-([0-9]{6}|[0-9A-F]{8}-[0-9]{6})$/) && newData.exists() && !root.child('sessionTombstones').child($sessionId).exists() && (!data.exists() || newData.child('endedAt').val() === data.child('endedAt').val())) || ((auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && root.child('access').child('users').child(auth.uid).child('role').val() === 'admin') && data.exists() && !newData.exists() && newData.parent().parent().child('sessionTombstones').child($sessionId).exists())",
         ".validate": "newData.hasChildren(['sessionId','playerId','playerName','puzzle','mode','level','mazeSize','result','durationSec','moves','wallHits','pauses'])",
         "sessionId": {
           ".validate": "newData.val() === $sessionId && (!data.exists() || newData.val() === data.val())"
@@ -56,7 +140,7 @@
           ".validate": "(newData.val() === 1 || newData.val() === 2 || newData.val() === 3) && (!data.exists() || newData.val() === data.val())"
         },
         "mazeSize": {
-          ".validate": "newData.val() === 5 && (!data.exists() || newData.val() === data.val())"
+          ".validate": "(newData.val() === 5 || newData.val() === 7 || newData.val() === 9 || newData.val() === 11) && (!data.exists() || newData.val() === data.val())"
         },
         "result": {
           ".validate": "(newData.val() === 'SUCCESS' || newData.val() === 'TIMEOUT') && (!data.exists() || newData.val() === data.val())"
@@ -79,6 +163,55 @@
         "$other": {
           ".validate": false
         }
+      }
+    },
+    "sessionTombstones": {
+      ".read": "(auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && root.child('access').child('users').child(auth.uid).child('role').val() === 'admin')",
+      "$sessionId": {
+        ".write": "(auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && root.child('access').child('users').child(auth.uid).child('role').val() === 'admin') && !data.exists() && newData.isNumber()"
+      }
+    },
+    "audit": {
+      ".read": "(auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && root.child('access').child('users').child(auth.uid).child('role').val() === 'admin')",
+      ".indexOn": [
+        "at"
+      ],
+      "$id": {
+        ".write": "(!data.exists() && newData.exists() && ((auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && (root.child('access').child('users').child(auth.uid).child('role').val() === 'admin' || root.child('access').child('users').child(auth.uid).child('role').val() === 'facilitator')) || (auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists()))) || ((auth != null && root.child('access').child('users').child(auth.uid).child('active').val() === true && root.child('access').child('users').child(auth.uid).child('role').val() === 'admin') && !newData.exists() && data.child('at').val() < now - 15552000000)",
+        ".validate": "newData.hasChildren(['at','uid','op','status']) && newData.child('uid').val() === auth.uid && newData.child('at').val() === now",
+        "op": {
+          ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_.:-]{1,48}$/)"
+        },
+        "target": {
+          ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{0,128}$/)"
+        },
+        "status": {
+          ".validate": "newData.isString() && newData.val().matches(/^(requested|applied|denied|failed|authorized)$/)"
+        },
+        "source": {
+          ".validate": "newData.isString() && newData.val().matches(/^(web|touch|offline|device)$/)"
+        },
+        "reason": {
+          ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_ .:-]{1,64}$/)"
+        },
+        "eventAt": {
+          ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= now"
+        },
+        "uid": {
+          ".validate": "newData.isString()"
+        },
+        "at": {
+          ".validate": "newData.isNumber()"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "unit_tests": {
+      "$uid": {
+        ".read": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists() && auth.uid === $uid",
+        ".write": "auth != null && root.child('devices').child(auth.uid).child('active').val() === true && !root.child('access').child('users').child(auth.uid).exists() && auth.uid === $uid"
       }
     }
   }

@@ -14,7 +14,7 @@ struct Cache {
 };
 struct Settings {
   uint32_t version=0;
-  uint16_t seconds[3]={300,240,180};
+  uint16_t seconds[3]={600,480,360};   // level 1 Easy 7x7, 2 Medium 9x9, 3 Hard 11x11
 };
 static Cache cache{};
 static Settings settings;
@@ -22,12 +22,29 @@ static Preferences flash;
 static bool storageOk, reader, fetchSettings, refreshPending;
 static uint32_t generation, nextSync;
 static Directory remote;
+static bool directoryConfirmed;
+
+inline const Profile *identifyCard(const char *uid) {
+  if (!storageOk || cache.dirty || cache.conflict || !validCard(uid)) return nullptr;
+  return cache.dir.identify(uid);
+}
+
+// A cached card can start an offline game. Rewriting history also requires
+// a successful directory read this boot and agreement with the recorded name.
+inline const Profile *legacyOwner(const char *uid,const char *name) {
+  if (!directoryConfirmed) return nullptr;
+  const Profile *p=identifyCard(uid);
+  const Profile *confirmed=remote.identify(uid);
+  return p && confirmed && !strcmp(p->id,confirmed->id) &&
+         !strcmp(name,confirmed->name) ? confirmed : nullptr;
+}
 
 inline bool validSettings(const Settings &s) {
   for (auto n:s.seconds) if (n<30 || n>3600) return false;
   return true;
 }
 inline void begin(bool nfc) {
+  directoryConfirmed=false;
   reader=nfc;
   storageOk=flash.begin("players",false);
   if (!storageOk) return;
@@ -46,7 +63,7 @@ inline void begin(bool nfc) {
     if (flash.getBytes("timers",&saved,sizeof(saved))==sizeof(saved) && validSettings(saved)) settings=saved;
   }
 }
-inline void refresh() { refreshPending=true; nextSync=0; }
+inline void refresh() { directoryConfirmed=false; refreshPending=true; nextSync=0; }
 
 inline bool decode(const String &body,Directory &out) {
   out={};
@@ -76,7 +93,9 @@ inline bool decode(const String &body,Directory &out) {
 
 inline void received(bool ok,const String &body) {
   fetchSettings=true;
+  directoryConfirmed=false;
   if (!ok || !storageOk || !decode(body,remote) || remote.revision<cache.dir.revision) return;
+  directoryConfirmed=true;
   if (remote.revision==cache.dir.revision && !cache.conflict) return;
   static Cache candidate;
   candidate={remote,false,false};

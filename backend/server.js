@@ -55,6 +55,7 @@ function createGateway({auth,db,domain,origin,apiKey,tls,post}) {
         case '/api/logout':
           bridge.logout(cookie(req));setCookie(res,'');reply={ok:true};break;
         case '/api/reset': reply=await security.reset(b,ip);break;
+        case '/api/reauth': reply=await security.reauth(cookie(req),b,ip);break;
         case '/api/action': reply=await bridge.action(cookie(req),b);break;
         default: check(false,404,'Unknown endpoint');
       }

@@ -11,8 +11,8 @@
  *   4. only then removes it from the queue and calls onSaved(sessionId),
  *      where the game sets resultSaved = true and sends RESULT_SAVED.
  * If any step fails (offline, refused, timeout, different data) the record
- * stays queued and is tried again every 5 s. Writing to the same path again
- * replaces the record, so a retry never makes a copy.
+ * stays queued and is tried again every 5 s. Only a confirmed collision
+ * with another stored game changes the session ID.
  *
  * The queue is independent of the game state: RESET does not touch it, so a
  * finished result is still uploaded after RESET or a new START (§8).
@@ -39,12 +39,15 @@
 #ifndef GAME_RESULTS_H
 #define GAME_RESULTS_H
 
-#include <Arduino.h>
 #include <ArduinoJson.h>
+#ifndef PLAYER_STORE_HOST_TEST
+#include <Arduino.h>
 #include <Preferences.h>
 #include "firebase_link.h"
 #include "perf_metrics.h"     // DEBUG_MODE timings (no effect when DEBUG_MODE is 0)
+#endif
 #include "session_id.h"
+#include "player_store.h"
 
 #ifndef RESULTS_QUEUE_SIZE
 #define RESULTS_QUEUE_SIZE 5          // protocol §8
@@ -198,7 +201,7 @@ inline String toJson(const GameRecord &r) {
 }
 
 /* Exact comparison of what Firebase returned with the record we wrote. */
-inline bool matches(const GameRecord &r, const String &payload, String &why) {
+inline bool matches(const GameRecord &r, const String &payload, String &why, bool *occupied = nullptr) {
   JsonDocument doc;
   if (deserializeJson(doc, payload) || !doc.is<JsonObject>()) { why = "read-back is not a JSON object"; return false; }
   auto str = [&](const char *key, const char *want) {
@@ -208,6 +211,7 @@ inline bool matches(const GameRecord &r, const String &payload, String &why) {
     return doc[key].is<uint64_t>() && doc[key].as<uint64_t>() == want;
   };
   if (!str("sessionId", r.sessionId)) { why = "sessionId differs"; return false; }
+  if (occupied) *occupied = doc["playerId"].is<const char *>() && doc["result"].is<const char *>();
   if (!str("playerId", r.playerId)) { why = "playerId differs"; return false; }
   if (!str("playerName", r.playerName)) { why = "playerName differs"; return false; }
   if (!str("puzzle", "maze") || !str("mode", "movement")) { why = "puzzle/mode differs"; return false; }
@@ -263,24 +267,37 @@ inline void completeSaved(const char *how) {
 /* After a refused write: what is stored under our ID now?
  *   - exactly our record  -> it was already saved (idempotent retry): done
  *   - another game's data -> CONFLICT: never touch it; this game gets a new ID
- *   - nothing, and the database refused us -> the ID is blocked (e.g. a deleted
- *     session's tombstone): also a new ID
- *   - nothing / no answer otherwise -> ordinary failure, retry in 5 s */
+ *   - empty or inconclusive read -> retain the ID and retry with backoff */
 inline void onChecked(bool ok, const String &payload) {
   State &s = state();
   if (s.step != Step::CHECKING || !s.count) return;
   if (!ok) { fail("write failed (" + s.writeError + "), check failed: " + payload); return; }
-  String trimmed = payload; trimmed.trim();
-  const bool refused = s.writeError.indexOf("ermission") >= 0 || s.writeError.indexOf("denied") >= 0;
+  bool occupied = false;
   String why;
-  if (trimmed != "null" && matches(s.queue[0], payload, why)) { completeSaved("already stored with identical data (retry)"); return; }
-  if (trimmed == "null" && !refused) { fail("write failed: " + s.writeError); return; }
+  if (matches(s.queue[0], payload, why, &occupied)) { completeSaved("already stored with identical data (retry)"); return; }
+  if (!occupied) {
+    fail("write failed, no confirmed conflict: " + s.writeError);
+    // A tombstone can deny one path indefinitely. Give other ready results
+    // a turn after backoff, without writing flash just to change retry order.
+    for (uint8_t i = 1; i < s.count; ++i) {
+      if (!players::validId(s.queue[i].playerId)) continue;
+      const GameRecord deferred = s.queue[0];
+      for (uint8_t j = 1; j < s.count; ++j) s.queue[j - 1] = s.queue[j];
+      s.queue[s.count - 1] = deferred;
+      break;
+    }
+    return;
+  }
   char newId[SESSION_ID_SIZE], oldId[SESSION_ID_SIZE];
   strlcpy(oldId, s.queue[0].sessionId, sizeof(oldId));
   if (!sessionIdRenew(newId, sizeof(newId))) { fail("session ID conflict, and no new ID could be saved"); return; }
-  for (uint8_t i = 0; i < s.count; i++)               // the same ID twice in the queue would never happen, but be safe
-    if (!strcmp(s.queue[i].sessionId, oldId)) strlcpy(s.queue[i].sessionId, newId, sizeof(s.queue[i].sessionId));
+  strlcpy(s.queue[0].sessionId, newId, sizeof(s.queue[0].sessionId));
   persist();
+  if (!s.nvsOk) {
+    strlcpy(s.queue[0].sessionId, oldId, sizeof(s.queue[0].sessionId));
+    fail("cannot persist replacement session ID");
+    return;
+  }
   s.step = Step::IDLE;
   s.retryNow = true;
   Serial.printf("[RESULTS] CONFLICT: %s already holds a different game in Firebase (left unchanged). "
@@ -366,6 +383,30 @@ inline void resultsLoop() {
   if (s.step != Step::IDLE || s.count == 0) return;
   if (!s.retryNow && millis() - s.lastTry < RESULTS_RETRY_MS) return;
   if (!firebaseCanSend()) return;               // offline or busy: try as soon as it can
+  // Keep unresolved UIDs intact. Promote the oldest uploadable record without
+  // changing the relative order of the other records or the NVS layout.
+  uint8_t next = s.count;
+  bool migrated = false;
+  for (uint8_t i = 0; i < s.count; ++i) {
+    GameRecord &r = s.queue[i];
+    if (!players::validId(r.playerId)) {
+      const auto *owner = players::legacyOwner(r.playerId, r.playerName);
+      if (!owner) continue;
+      strlcpy(r.playerId, owner->id, sizeof(r.playerId));
+      migrated = true;
+    }
+    if (next == s.count) next = i;
+  }
+  if (next == s.count) { fail("awaiting verified card and player name in /playerDirectory"); return; }
+  if (next) {
+    const GameRecord ready = s.queue[next];
+    for (uint8_t i = next; i > 0; --i) s.queue[i] = s.queue[i - 1];
+    s.queue[0] = ready;
+  }
+  if (migrated || !s.nvsOk) {
+    persist();
+    if (!s.nvsOk) { fail("cannot persist upload queue"); return; }
+  }
   s.step = Step::WRITING;
   s.lastTry = millis();
   s.retryNow = false;

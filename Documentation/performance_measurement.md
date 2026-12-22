@@ -13,8 +13,9 @@ This is a measurement mode for testing and for the POC presentation. It changes 
 
 | Where | How to turn it on | Default |
 |---|---|---|
-| Console firmware | In `ESP32/EscapeBoxConsole/EscapeBoxConsole.ino`, set `#define DEBUG_MODE 1`, then upload | `0` (off) |
-| Website | Open `http://<console-ip>/?debug` (no rebuild needed), or set `DEBUG_MODE: true` in `Website/script.js` | off |
+| Console firmware | In `ESP32/EscapeBoxConsole/EscapeBoxConsole.ino`, set `DEBUG_MODE` to `1` (or build with `-DDEBUG_MODE=1`, as `tools/compile_firmware.sh` does), then upload | `0` (off) |
+| Hand unit firmware | `HandUnit/HandUnit/hand_config.h`: `DEBUG_MODE 1` (or `-DDEBUG_MODE=1`). Serial commands `perf`, `perfreset` | `0` (off) |
+| Website | Add `?debug` to the address: `https://escaperoomgroup6.web.app/index.html?debug` (Firebase Hosting), `http://192.168.4.1/?debug` (offline mode) or the gateway page. No rebuild needed | off |
 | ESP-NOW test board | `ESP32/EspNowPerfTest/EspNowPerfTest.ino` (always measures) | – |
 
 When `DEBUG_MODE` is `0`, every measurement macro compiles to nothing, so there's no extra code, RAM or timing calls. In the simulation (index.html opened as a file, or `?sim`) the website **never** measures, because the simulator's delays are invented.
@@ -67,6 +68,16 @@ Marked **(few)** when based on fewer than 20 samples. Use at least 20, preferabl
 | `wifi.first_connect` | `WiFi.begin()` at boot | IP address received | WiFi |
 | `wifi.reconnect_outage` | WiFi disconnected event | IP address received again | WiFi (switch the AP off/on or walk out of range) |
 | `loop.iteration` | start of `loop()` | end of `loop()` | console only. The longest delay any input can wait (NFC poll, screen redraw); not printed per sample |
+| `input.espnow_rx->state_queued` | the radio callback delivered a hand-unit step/press (`HandReceiver::lastRxUs()`) | game updated, `state` queued | **real hand unit** |
+| `input.espnow_rx->tft_drawn` | same | the robot's two cells redrawn on the TFT | **real hand unit + TFT** |
+| `tft.full_redraw` / `tft.move_redraw` | `drawScreen()` / the two-cell redraw of a move starts | finished (SPI done) | TFT |
+| `hand.link_lost->back` | link declared lost (no message for 1 s) | first message back. Add the 1 s detection timeout for the full outage | real hand unit (switch it off and on) |
+| `cloud.cmd_rx->ack_saved` | a website command read from `/console/inbox` | its ack confirmed written to RTDB (one sample per update) | cloud build, internet |
+| `cloud.input->state_saved` | a hand/Serial input changed the game | the next `/console/state` write confirmed by RTDB (includes the 700 ms state rate limit) | cloud build, internet |
+
+Loss lines (`PERFLOSS,name,received,lost,loss_pct`) with the `p` report: `hand.packets(link_up)` and `hand.packets(all)`, counted from the sequence numbers in every real hand message (gaps = lost; duplicates are dropped and counted separately).
+
+**Fixed (Dec 2026):** with `DEBUG_MODE 1` the ping responder used to register its own ESP-NOW receive callback after `hand.begin()`, which replaced the hand receiver's callback, so every hand move was lost in a debug build. A board has one receive callback: now `HandReceiver` owns it and passes each packet to `espNowPerfHandleRx()` first (`HandReceiver::setRawFilter`). Perf pings are answered there and never reach the game.
 
 The ESP-NOW counters are also printed with the `p` report (pings answered by the console).
 
@@ -80,7 +91,21 @@ The ESP-NOW counters are also printed with the `p` report (pings answered by the
 | pongs / lost (%) | pings with a pong / with no pong after 500 ms (application-level loss) |
 | late, dup | pongs that came after the timeout / unexpected repeats |
 
-### Website (browser Developer Console; `escapePerf.report()`, `.csv()`, `.reset()`)
+### Hand unit (Serial Monitor of the hand unit, `DEBUG_MODE 1`; commands `perf`, `perfreset`)
+
+| Metric / count | Starts | Stops |
+|---|---|---|
+| `hand.detect->send` | tilt step or button press decided | first `esp_now_send()` of that message |
+| `hand.tx->acked` | one radio attempt (`esp_now_send()`) | send callback with success = the console's radio acknowledged it |
+| `hand.event->acked` | step/press decided | acknowledged by the console, **including** resends |
+| `hand.events_not_delivered` (loss line) | steps/presses delivered vs. given up after retries or dropped as too old (250 ms) | |
+| `hand.radio_attempts_unacked` (loss line) | radio attempts acknowledged vs. not | |
+
+All on the hand unit's own clock. Fake steps typed on its Serial (`u d l r p`) go through the same path: `perfreset` before a real test.
+
+### Website (browser Developer Console; `escapePerf.report()`, `.csv()`, `.download()`, `.reset()`)
+
+On Firebase Hosting (the default cloud build) the command metrics are named `cloud.*` instead of `ws.*`: `cloud.cmd->ack` is a full round trip through Firebase (write to `/console/inbox`, the console's next poll, its ack written and read back). Extra metrics there: `cloud.console_online` (page asked for the console → first fresh state), `rtdb.connect` (page start → Realtime Database connected), `rtdb.reconnect_outage`, `rtdb.cmd_write_confirmed` (command handed to the SDK → server confirmed the write), `hosting.ttfb`, `hosting.page_load` and `hosting.asset` (Navigation and Resource Timing of the page from Firebase Hosting; `page.*` when served by the console or gateway) and `game.end->result_saved_seen` (`GOAL_REACHED`/`TIME_UP` → `RESULT_SAVED`, both seen by this browser). `escapePerf.download()` saves the table as a CSV file; nothing is uploaded and nothing appears on the page.
 
 | Metric | Starts | Stops |
 |---|---|---|
@@ -124,9 +149,12 @@ Wire the PN532 (the console currently reports "NFC missing"). Tap a registered c
 3. Its Serial Monitor prints the RTT and loss counts every 10 s. Test at several distances, through the box wall, and with a hand/body in the way. Press `x` between scenarios and `p` for the table.
 4. Note: the console's WiFi uses modem power-save by default, which can delay or drop ESP-NOW frames. If loss or RTT is high, that is a real finding for Jawad's integration (`esp_wifi_set_ps(WIFI_PS_NONE)` on the console is the usual fix). Measure before and after.
 
-### D. Needs the real hand module (not written yet)
+### D. Needs the real hand module
 
-`input.espnow_rx->state_queued`, `hand.detect->send` and real game-packet loss need the hand-module firmware and the console's ESP-NOW receiver. The hooks are ready (§6). Until then, **do not present numbers for these**. The Serial-key metric measures the same game logic but not the radio or the IMU.
+1. Build both boards with `DEBUG_MODE 1` (`tools/compile_firmware.sh debug` checks they compile) and upload.
+2. Play a game with the real hand unit: about 50 tilts and 10 button presses. Console `p` gives `input.espnow_rx->state_queued`, `input.espnow_rx->tft_drawn` and the `hand.packets` loss lines; hand unit `perf` gives `hand.detect->send`, `hand.tx->acked`, `hand.event->acked` and its delivery loss.
+3. Reconnection: switch the hand unit off for ~5 s during a game and on again, 10 times: `hand.link_lost->back` (+1 s detection), and check the game paused and needed a button press each time.
+4. Copy the `PERFCSV,` and `PERFLOSS,` lines from both Serial Monitors into the results sheet. Until these runs are done, **no numbers for these metrics exist**: do not present any.
 
 ---
 
@@ -172,18 +200,6 @@ What it shows:
 
 ---
 
-## 6. For the hand-module integration (Jawad)
+## 6. Hand-module integration (done)
 
-In the console's ESP-NOW receive callback (see `ESP32/espnow_perf.h`):
-
-```cpp
-// first line of the callback
-if (espNowPerfHandleRx(mac, data, len)) return;   // perf ping: answered, not a game packet
-int64_t rxUs = perfNowUs();                       // pass rxUs with the packet through the queue
-// ... in loop(), after tilt()/pressButton():
-PERF_RECORD_SINCE(PERF_INPUT_ESPNOW_TO_STATE, rxUs);
-// if the packet has a sequence number:
-espNowPerfTrackSeq(seq);
-```
-
-Then set `#define ESPNOW_PERF_OWN_CALLBACK 0` before including `espnow_perf.h`, so only one receive callback is registered. On the hand module, use `PERF_START(PERF_HAND_DETECT_TO_SEND)` when the IMU decision is made and `PERF_STOP(PERF_HAND_DETECT_TO_SEND)` right after `esp_now_send()`. Call `espNowPerfOnSendStatus(ok)` from its send callback.
+The console's receive callback is `HandReceiver.cpp` (copied from `ESP32/HandReceiverTest/`). It stamps each message with `esp_timer_get_time()` in the callback (`lastRxUs()`), calls the raw filter first (perf pings), and the sketch records `input.espnow_rx->*` after `tilt()` / `pressButton()`. Game-packet loss comes from the sequence numbers in `HandLinkTracker`. On the hand unit, `HandLinkSender.cpp` records `hand.detect->send`, `hand.tx->acked` and `hand.event->acked` (callback time, not loop time). `perf_metrics.h` is copied into `HandUnit/HandUnit/` by `tools/build_website.py`.
