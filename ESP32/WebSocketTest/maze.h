@@ -3,9 +3,9 @@
  * maze.h · IoT Escape Box · difficulty levels and random mazes
  * Group 6 · used by EscapeBoxConsole (and the website's identical rules)
  *
- *   Level 1 (Easy)    7 x 7 maze   (default time: 10 min)
- *   Level 2 (Medium)  9 x 9 maze   (default time:  8 min)
- *   Level 3 (Hard)   11 x 11 maze  (default time:  6 min)
+ *   Level 1 (Easy)    3 x 3 maze   (default time: 10 min)
+ *   Level 2 (Medium)  5 x 5 maze   (default time:  8 min)
+ *   Level 3 (Hard)    7 x 7 maze   (default time:  6 min)
  * Times are the admin's game timers (gameSettings), whose defaults these are.
  *
  * generate() makes a "perfect" maze with a depth-first search: every cell is
@@ -20,13 +20,13 @@
 #include <string.h>
 
 namespace maze {
-constexpr uint8_t MAX_N = 11;
+constexpr uint8_t MAX_N = 7;
 constexpr uint8_t UP = 1, RIGHT = 2, DOWN = 4, LEFT = 8;
 constexpr uint16_t DEFAULT_SECONDS[3] = {600, 480, 360};
 constexpr size_t CODE_SIZE = MAX_N * MAX_N + 1;       // encoded maze + terminating 0
 
 inline bool validLevel(int level) { return level >= 1 && level <= 3; }
-inline uint8_t sizeForLevel(uint8_t level) { return level == 3 ? 11 : level == 2 ? 9 : 7; }
+inline uint8_t sizeForLevel(uint8_t level) { return level == 3 ? 7 : level == 2 ? 5 : 3; }
 inline const char *levelName(uint8_t level) { return level == 3 ? "Hard" : level == 2 ? "Medium" : "Easy"; }
 
 struct Maze {

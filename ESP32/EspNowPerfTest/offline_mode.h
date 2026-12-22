@@ -124,7 +124,7 @@ inline void push(const Inbox &m) { if (st().inbox) xQueueSend(st().inbox, &m, 0)
 
 inline void sendTo(uint32_t client, JsonDocument &d) {
   if (!st().ws) return;
-  static char buf[1024];                    // state with an 11x11 maze: ~600 bytes
+  static char buf[1024];                    // state with a 7x7 maze: ~550 bytes
   const size_t n = serializeJson(d, buf, sizeof(buf));
   if (n && n < sizeof(buf)) st().ws->text(client, buf, n);
 }

@@ -74,9 +74,9 @@ const CONFIG = {
    * level change and RESET, and sends it to the website. `seconds` are only the
    * defaults: the administrator's game timers (gameSettings) decide. */
   LEVELS: {
-    1: { name: 'Easy', size: 7, seconds: 600 },
-    2: { name: 'Medium', size: 9, seconds: 480 },
-    3: { name: 'Hard', size: 11, seconds: 360 }
+    1: { name: 'Easy', size: 3, seconds: 600 },
+    2: { name: 'Medium', size: 5, seconds: 480 },
+    3: { name: 'Hard', size: 7, seconds: 360 }
   },
 
   SIM: {                      // used only by the simulator
@@ -817,7 +817,7 @@ function createDashboard() {
     }
     const sx = CONFIG.START.x * CELL, sy = CONFIG.START.y * CELL;
     floor += `<rect class="start-pad" x="${sx + 10}" y="${sy + 10}" width="${CELL - 20}" height="${CELL - 20}" rx="12"/>`;
-    const label = Math.min(14, CELL * 0.2);              // smaller on 9x9 and 11x11 boards
+    const label = Math.min(14, CELL * 0.2);              // smaller on 7x7 boards
     floor += `<text class="start-label" x="${sx + CELL / 2}" y="${sy + CELL * 0.5 + label * 0.35}" text-anchor="middle" style="font-size:${label.toFixed(1)}px;letter-spacing:${CELL < 60 ? 0 : '.12em'}">START</text>`;
     ui.floor.innerHTML = floor;
 
@@ -843,7 +843,7 @@ function createDashboard() {
   }
 
   function onState(next) {
-    // The console's maze (level 1-3: 7x7, 9x9, 11x11). A new one is drawn at once.
+    // The console's maze (level 1-3: 3x3, 5x5, 7x7). A new one is drawn at once.
     let board = maze;
     if (typeof next.maze === 'string' && next.maze !== maze.code) {
       const decoded = Maze.decode(next.maze, next.mazeSize);

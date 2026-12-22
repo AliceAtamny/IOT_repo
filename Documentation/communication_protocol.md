@@ -6,7 +6,7 @@ The website team and the console team use this document as the shared contract, 
 
 **Changes from v1.0:**
 - PN532 RFID player identification is now part of the POC.
-- The maze is random, always solvable, with visible walls (Movement Only). Its size follows the level: 7 × 7, 9 × 9 or 11 × 11 (see `LEVEL`).
+- The maze is random, always solvable, with visible walls (Movement Only). Its size follows the level: 3 × 3, 5 × 5 or 7 × 7 (see `LEVEL`).
 - The only physical button is on the hand module. It sends `CONFIRM` over ESP-NOW.
 - The console hosts the website as well as the WebSocket.
 - New `state` fields: `playerId`, `playerName`, `firebaseConnected` and `resultSaved`.
@@ -41,7 +41,7 @@ The website team and the console team use this document as the shared contract, 
 
 **POC scope (simplified from the full design in the User Stories):**
 - **Puzzle:** the maze puzzle only, in Movement Only mode, at level 1, 2 or 3.
-- **Maze:** a **new random, always solvable maze**, generated on the console (`ESP32/maze.h`): 7 × 7, 9 × 9 or 11 × 11 by level. Walls are visible on the console display. The start is at (0,0) and the goal in the opposite corner (`goalX`, `goalY`).
+- **Maze:** a **new random, always solvable maze**, generated on the console (`ESP32/maze.h`): 3 × 3, 5 × 5 or 7 × 7 by level. Walls are visible on the console display. The start is at (0,0) and the goal in the opposite corner (`goalX`, `goalY`).
 - **Players:** identified with the PN532. The [player directory](player_management.md) resolves cards to permanent IDs. Legacy examples with UID-based IDs describe the test sketches.
 - **Out of scope:**
   - calibration, hints and automatic level changes
@@ -57,7 +57,7 @@ The website team and the console team use this document as the shared contract, 
 | `START` | `IDLE` **and** a player is identified (`playerId` is not `null`) | Start a new game for the identified player. | 1. Creates a new unique `sessionId` (see §8).<br>2. Keeps the maze of the selected level (see `LEVEL`), places the robot at (0,0) and sets the timer.<br>3. Moves to `RUNNING`.<br>4. Sends `ack`, then `state`. |
 | `PAUSE` | `RUNNING` | The facilitator pauses the game. | Freezes the timer and ignores hand-module tilt for the maze. Moves to `PAUSED`. Sends `ack`, then `state`. |
 | `RESUME` | `PAUSED` | The facilitator allows the game to continue. | **Does not resume play directly.** Moves to `WAIT_READY`, and the display shows "Press the hand-module button when ready". The timer stays frozen. Play continues only after the player presses the **hand-module button**, which sends `CONFIRM` to the console over ESP-NOW (see §4). Sends `ack`, then `state`. |
-| `LEVEL` | `IDLE` only | The facilitator picks the difficulty of the next game: `"level": 1` Easy (7×7 maze), `2` Medium (9×9), `3` Hard (11×11). Any admin or facilitator with the sessions permission, before a player is identified or after. | 1. Generates a new random, always solvable maze of that size (depth-first search, `ESP32/maze.h`).<br>2. Sets `timeLimit` to the level's game timer (admin `gameSettings`; defaults 600 / 480 / 360 s), unless a time was chosen with `SET_TIME`.<br>3. Sends `ack`, then `state` with `level`, `mazeSize` and `maze`. In any other state: `ack` with `INVALID_STATE`, so a running game never changes. A level outside 1–3: `INVALID_LEVEL`. |
+| `LEVEL` | `IDLE` only | The facilitator picks the difficulty of the next game: `"level": 1` Easy (3×3 maze), `2` Medium (5×5), `3` Hard (7×7). Any admin or facilitator with the sessions permission, before a player is identified or after. | 1. Generates a new random, always solvable maze of that size (depth-first search, `ESP32/maze.h`).<br>2. Sets `timeLimit` to the level's game timer (admin `gameSettings`; defaults 600 / 480 / 360 s), unless a time was chosen with `SET_TIME`.<br>3. Sends `ack`, then `state` with `level`, `mazeSize` and `maze`. In any other state: `ack` with `INVALID_STATE`, so a running game never changes. A level outside 1–3: `INVALID_LEVEL`. |
 | `RESET` | any state | Return to idle. | 1. Stops the current game and clears the timer, the robot position and the identified player. Keeps the level and generates a new maze of it. Moves to `IDLE`.<br>2. A game stopped before `ENDED` is **not saved**.<br>3. A result that is already **waiting for upload stays queued** and is still uploaded (see §8).<br>4. Sends `ack`, then `state`. |
 | `SET_TIME` | `IDLE` | Optional: choose the time limit of the **next game**. Carries `seconds`, a whole number from 30 to 3600. | Sets `timeLimit` and `timeLeft`. The time stays when a player logs in or the level changes, for one game; `RESET` brings the usual time back. Between games any facilitator may send it, like `RESET`. Sends `ack`, then `state`. |
 
@@ -88,12 +88,12 @@ The `state` message carries these fields (see §5 for the full message).
 | `timeLeft` | int (seconds) | Remaining game time. Frozen in `PAUSED` and `WAIT_READY`. | 0 … `timeLimit` | `173` |
 | `timeLimit` | int (seconds) | Total game time | usual time of the level (default 600, 480 or 360), or the time chosen with `SET_TIME` | `480` |
 | `level` | int | Difficulty of the current or next game | `1` Easy, `2` Medium, `3` Hard | `2` |
-| `mazeSize` | int | Maze width and height in cells | `7`, `9` or `11` (by level) | `9` |
+| `mazeSize` | int | Maze width and height in cells | `3`, `5` or `7` (by level) | `5` |
 | `maze` | string | The console's maze: one hex digit per cell, row by row from the top-left; bits `1` wall up, `2` right, `4` down, `8` left | `mazeSize`² characters | `"9A3C…"` |
 | `robotX` | int | Robot column (0 = left) | 0 … `mazeSize`−1 | `2` |
 | `robotY` | int | Robot row (0 = top) | 0 … `mazeSize`−1 | `1` |
-| `goalX` | int | Exit (reactor room) column | `mazeSize`−1 | `8` |
-| `goalY` | int | Exit row | `mazeSize`−1 | `8` |
+| `goalX` | int | Exit (reactor room) column | `mazeSize`−1 | `4` |
+| `goalY` | int | Exit row | `mazeSize`−1 | `4` |
 | `moves` | int | Successful robot moves in the current game | ≥ 0 | `9` |
 | `wallHits` | int | Attempts to move into a wall in the current game | ≥ 0 | `3` |
 | `tilt` | string | Current direction read from the hand module | `NONE`, `UP`, `DOWN`, `LEFT`, `RIGHT` | `"LEFT"` |
@@ -218,10 +218,10 @@ For `BAD_JSON` the console cannot read the `id` or `cmd`, so it sends `"id": -1`
   "timeLeft": 173,
   "timeLimit": 480,
   "level": 2,
-  "mazeSize": 9,
-  "maze": "<81 hex digits>",
+  "mazeSize": 5,
+  "maze": "<25 hex digits>",
   "robotX": 2, "robotY": 1,
-  "goalX": 8,  "goalY": 8,
+  "goalX": 4,  "goalY": 4,
   "moves": 9,
   "wallHits": 3,
   "tilt": "LEFT",
@@ -342,7 +342,7 @@ In this example the internet drops near the end of the game, to show that a resu
   "puzzle": "maze",
   "mode": "movement",
   "level": 2,
-  "mazeSize": 9,
+  "mazeSize": 5,
   "result": "SUCCESS",
   "durationSec": 142,
   "moves": 21,

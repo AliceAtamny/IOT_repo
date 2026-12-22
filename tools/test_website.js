@@ -258,7 +258,7 @@ test('audit log pages through older entries',async t=>{
   assert.match($('entries').textContent,/login\.ok/);
   assert.equal($('olderAudit').hidden,true);
 });
-test('simulation: difficulty picker makes solvable 7x7, 9x9 and 11x11 mazes, locked during a game',async t=>{
+test('simulation: difficulty picker makes solvable 3x3, 5x5 and 7x7 mazes, locked during a game',async t=>{
   const {window:w}=new JSDOM(page('index.html'),{url:'file:///index.html',runScripts:'outside-only',pretendToBeVisual:true});
   t.after(()=>w.close());
   w.eval(page('script.js')+'\nwindow.__Maze=Maze;');
@@ -272,8 +272,8 @@ test('simulation: difficulty picker makes solvable 7x7, 9x9 and 11x11 mazes, loc
       if(x+1<n&&c.RIGHT!==m.cells[y][x+1].LEFT)ok=false;if(y+1<n&&c.DOWN!==m.cells[y+1][x].UP)ok=false;
       if((x===0&&!c.LEFT)||(y===0&&!c.UP)||(x===n-1&&!c.RIGHT)||(y===n-1&&!c.DOWN))ok=false;}
     return ok&&m.code.length===n*n;}`);
-  for(const n of [7,9,11]) for(let i=0;i<50;i++) assert.equal(w.__check(n),true);
-  for(const [l,n,time] of [[2,9,'08:00'],[3,11,'06:00']]){
+  for(const n of [3,5,7]) for(let i=0;i<50;i++) assert.equal(w.__check(n),true);
+  for(const [l,n,time] of [[2,5,'08:00'],[3,7,'06:00']]){
     btn(l).click();
     assert(await until(()=>btn(l).getAttribute('aria-pressed')==='true'));
     assert.equal(w.document.querySelectorAll('#floor rect.cell').length,n*n);

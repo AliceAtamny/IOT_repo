@@ -14,7 +14,7 @@ struct Cache {
 };
 struct Settings {
   uint32_t version=0;
-  uint16_t seconds[3]={600,480,360};   // level 1 Easy 7x7, 2 Medium 9x9, 3 Hard 11x11
+  uint16_t seconds[3]={600,480,360};   // level 1 Easy 3x3, 2 Medium 5x5, 3 Hard 7x7
 };
 static Cache cache{};
 static Settings settings;

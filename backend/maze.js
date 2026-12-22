@@ -1,10 +1,10 @@
 'use strict';
 // Same rules as ESP32/maze.h, for the simulators and tests (no hardware).
-// Level 1 Easy 7x7, 2 Medium 9x9, 3 Hard 11x11. A perfect maze (depth-first
+// Level 1 Easy 3x3, 2 Medium 5x5, 3 Hard 7x7. A perfect maze (depth-first
 // search) is always solvable. encode(): one hex digit per cell, row by row,
 // bit 1 = wall UP, 2 = RIGHT, 4 = DOWN, 8 = LEFT.
 const UP = 1, RIGHT = 2, DOWN = 4, LEFT = 8;
-const sizeForLevel = level => level === 3 ? 11 : level === 2 ? 9 : 7;
+const sizeForLevel = level => level === 3 ? 7 : level === 2 ? 5 : 3;
 const DEFAULT_SECONDS = [600, 480, 360];
 
 function generate(n, rnd = () => Math.floor(Math.random() * 0x100000000)) {

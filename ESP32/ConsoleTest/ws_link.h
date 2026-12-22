@@ -108,7 +108,7 @@ struct ConsoleState {
   uint16_t timeLeft = 600;
   uint16_t timeLimit = 600;
   uint8_t level = 1;             // difficulty 1..3 (maze.h)
-  uint8_t mazeSize = 7;
+  uint8_t mazeSize = 3;
   char maze[maze::CODE_SIZE] = "";   // maze::encode(): one hex digit of walls per cell
   uint8_t robotX = 0, robotY = 0;
   uint8_t goalX = 6, goalY = 6;
@@ -294,7 +294,7 @@ inline void onEvent(AsyncWebSocket *, AsyncWebSocketClient *client, AwsEventType
 inline bool sendDoc(JsonDocument &doc, uint32_t clientId = 0) {
   AsyncWebSocket &ws = socket();
   if (ws.count() == 0) return false;
-  static char buf[1024];                          // a state with an 11x11 maze is ~600 bytes
+  static char buf[1024];                          // a state with a 7x7 maze is ~550 bytes
   const size_t n = serializeJson(doc, buf, sizeof(buf));
   if (n == 0 || n >= sizeof(buf)) {
     Serial.println("[WS] ERROR: message too long, not sent");

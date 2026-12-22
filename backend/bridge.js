@@ -83,7 +83,7 @@ function createBridge({security,domain,db}) {
       // RESET of an ended game would otherwise never be acknowledged.
       if (msg.type!=='ack' && !may(a,'sessions',scope)) {
         if (c.last || msg.type==='state') { c.last=null; send(c.ws,{type:'state',state:'IDLE',playerId:null,playerName:null,
-          sessionId:null,result:null,resultSaved:null,level:1,mazeSize:7,maze:null,robotX:0,robotY:0,goalX:6,goalY:6,
+          sessionId:null,result:null,resultSaved:null,level:1,mazeSize:3,maze:null,robotX:0,robotY:0,goalX:2,goalY:2,
           moves:0,wallHits:0,timeLimit:600,timeLeft:600,tilt:'NONE',handConnected:false,firebaseConnected:false}); }
         return;
       }

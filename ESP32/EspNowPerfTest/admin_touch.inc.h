@@ -305,7 +305,7 @@ void drawTimers() {
   for (int i=0;i<3;i++) {
     uint8_t id=B_STANDARD+i;
     const int y=67+i*42;
-    static const char *const LEVEL_LABEL[]={"1 Easy","2 Medium","3 Hard"};   // 7x7, 9x9, 11x11
+    static const char *const LEVEL_LABEL[]={"1 Easy","2 Medium","3 Hard"};   // 3x3, 5x5, 7x7
     text(8,y+9,LEVEL_LABEL[i],2,ui::TEXT);
     char value[18];
     snprintf(value,sizeof(value),"%u sec",page_[timerKey(id)] | 0u);

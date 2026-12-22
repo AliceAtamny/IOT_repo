@@ -51,8 +51,8 @@ yet: the player uses the chip, or an admin deletes and re-adds the player.
 
 ## Difficulty (levels 1–3)
 
-On the dashboard, the facilitator picks **Easy** (7×7 maze, 10 min), **Medium**
-(9×9, 8 min) or **Hard** (11×11, 6 min) under *Controls* before pressing Start.
+On the dashboard, the facilitator picks **Easy** (3×3 maze, 10 min), **Medium**
+(5×5, 8 min) or **Hard** (7×7, 6 min) under *Controls* before pressing Start.
 The console then makes a new random maze that can always be solved, shows the
 level on its screen, and sends the maze to every open dashboard. The picker is
 locked from Start until Reset; the console also refuses a `LEVEL` command

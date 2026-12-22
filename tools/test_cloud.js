@@ -320,8 +320,8 @@ test('difficulty: facilitator picks level 1-3 before the game, maze and timer fo
   const cells = () => d.$('floor').querySelectorAll('rect.cell').length;
   await until(() => !btn(2).disabled);
   assert.equal(btn(1).getAttribute('aria-pressed'), 'true');
-  assert.equal(cells(), 49);                                  // Easy: 7x7
-  for (const [level, n, time] of [[2, 9, '08:00'], [3, 11, '06:00'], [1, 7, '10:00']]) {
+  assert.equal(cells(), 9);                                   // Easy: 3x3
+  for (const [level, n, time] of [[2, 5, '08:00'], [3, 7, '06:00'], [1, 3, '10:00']]) {
     btn(level).click();
     await until(() => btn(level).getAttribute('aria-pressed') === 'true' && cells() === n * n);
     assert.equal(w.sim.game.level, level);
@@ -363,7 +363,7 @@ test('difficulty: facilitator picks level 1-3 before the game, maze and timer fo
   link.send({type:'command', cmd:'RESET', id:78, confirm:true});
   await until(() => msgs.find(m => m.type === 'ack' && m.id === 78));
   assert.equal(w.sim.game.level, 3);
-  assert.equal(w.sim.game.mazeSize, 11);
+  assert.equal(w.sim.game.mazeSize, 7);
   assert.notEqual(w.sim.game.maze, before);
   const audit = Object.values(w.fb.get('audit'));
   assert(audit.some(a => a.op === 'LEVEL' && a.status === 'applied' && a.uid === 'facuid'));

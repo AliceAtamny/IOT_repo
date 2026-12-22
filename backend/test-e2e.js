@@ -256,9 +256,9 @@ test('admin system end to end: accounts, roles, players and cards, game control,
   // Difficulty before the game: any facilitator with sessions, 1-3 only.
   assert.equal((await tomLive.command('LEVEL',{level:5})).reason,'INVALID_LEVEL');
   assert.equal((await tomLive.command('LEVEL',{level:2})).ok,true);
-  assert.deepEqual([sim.game.level,sim.game.mazeSize,sim.game.maze.length,sim.game.timeLimit],[2,9,81,480]);
+  assert.deepEqual([sim.game.level,sim.game.mazeSize,sim.game.maze.length,sim.game.timeLimit],[2,5,25,480]);
   assert.equal((await adminLive.command('LEVEL',{level:3})).ok,true);
-  await until(() => adminLive.lastState()?.mazeSize === 11);
+  await until(() => adminLive.lastState()?.mazeSize === 7);
   assert.equal(adminLive.lastState().maze,sim.game.maze);                           // the board the website draws
   const start1 = await adminLive.command('START');
   assert.equal(start1.ok,true,JSON.stringify(start1));

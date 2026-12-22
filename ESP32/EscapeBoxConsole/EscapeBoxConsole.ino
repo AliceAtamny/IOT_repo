@@ -213,7 +213,7 @@ void newMaze(uint8_t level) {
 #define C_WALL     tft.color565(110,48,88)
 const int TFT_W = 240, MAZE_AREA = 200, MAZE_TOP = 80;   // the maze fits in 200 x 200 under the panels
 int MAZE_CELL = 28, MAZE_X = 22, MAZE_Y = 82;            // set by mazeLayout() for the maze size
-/* 7x7 -> 28 px cells, 9x9 -> 22 px, 11x11 -> 18 px, centered. */
+/* 3x3 -> 66 px cells, 5x5 -> 40 px, 7x7 -> 28 px, centered. */
 void mazeLayout() {
   MAZE_CELL = MAZE_AREA / game.mazeSize;
   MAZE_X = (TFT_W - MAZE_CELL * game.mazeSize) / 2;
@@ -269,7 +269,7 @@ void drawCell(uint8_t x, uint8_t y) {
                      px + c * 13 / 40, py + c * 23 / 40, C_WALL);
   }
   if (x == game.robotX && y == game.robotY) {          // robot, scaled to the cell
-    const int cx = px + c / 2, cy = py + c / 2, eye = c >= 26 ? 2 : 1;
+    const int cx = px + c / 2, cy = py + c / 2, eye = c >= 60 ? 4 : c >= 36 ? 3 : 2;
     tft.fillCircle(cx, cy, c * 13 / 40, C_ACCENT);
     tft.fillRoundRect(cx - c * 9 / 40, cy - c * 7 / 40, c * 18 / 40, c * 14 / 40, 2, ILI9341_WHITE);
     tft.fillCircle(cx - c / 10, cy - c / 40, eye, C_BG);
